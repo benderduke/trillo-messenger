@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Trillo Messenger</title>
+  <meta name="theme-color" content="#1e78e0">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="desktop">
+
+    <!-- Accesso / registrazione -->
+    <section id="auth" class="window auth-window" hidden>
+      <header class="titlebar"><img src="/icon.svg" alt=""> Trillo Messenger</header>
+      <div class="auth-body">
+        <img class="auth-logo" src="/icon.svg" alt="">
+        <h1>Trillo</h1>
+        <p class="tagline">Chiacchiere cifrate, da browser a browser.</p>
+        <p id="invite-banner" class="banner" hidden>Hai ricevuto un invito! Accedi o registrati per accettarlo.</p>
+        <div class="tabs">
+          <button type="button" data-mode="login" class="tab active">Accedi</button>
+          <button type="button" data-mode="register" class="tab">Registrati</button>
+        </div>
+        <form id="auth-form" autocomplete="on">
+          <label>Nome utente
+            <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9._\-]+" autocapitalize="none" spellcheck="false">
+          </label>
+          <label class="reg-only" hidden>Nome visualizzato
+            <input name="displayName" maxlength="64">
+          </label>
+          <label>Password
+            <input name="password" type="password" autocomplete="current-password" required minlength="8">
+          </label>
+          <label class="reg-only" hidden>Ripeti password
+            <input name="password2" type="password" autocomplete="new-password" minlength="8">
+          </label>
+          <p class="hint reg-only" hidden>La password protegge anche la tua chiave di cifratura: se la perdi, nessuno potrà recuperarla.</p>
+          <p id="auth-error" class="error" role="alert"></p>
+          <button class="btn primary" type="submit" id="auth-submit">Accedi</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Lista contatti -->
+    <section id="main" class="window main-window" hidden>
+      <header class="titlebar"><img src="/icon.svg" alt=""> Trillo Messenger <span class="spacer"></span><span id="conn-dot" class="conn-dot" title="Connessione"></span></header>
+      <div class="me">
+        <div id="me-avatar" class="avatar big"></div>
+        <div class="me-info">
+          <div class="me-line">
+            <input id="me-name" class="inline-edit name" maxlength="64" aria-label="Nome visualizzato">
+            <select id="me-status" aria-label="Stato">
+              <option value="online">Online</option>
+              <option value="busy">Occupato</option>
+              <option value="away">Torno subito</option>
+              <option value="invisible">Invisibile</option>
+            </select>
+          </div>
+          <input id="me-psm" class="inline-edit psm" maxlength="140" placeholder="&lt;Scrivi un messaggio personale&gt;" aria-label="Messaggio personale">
+        </div>
+      </div>
+      <div class="toolbar">
+        <button id="btn-add" class="btn small" type="button">➕ Aggiungi amico</button>
+        <span class="spacer"></span>
+        <button id="btn-notify" class="btn icon" type="button" title="Notifiche">🔔</button>
+        <button id="btn-sound" class="btn icon" type="button" title="Suoni">🔊</button>
+        <button id="btn-menu" class="btn icon" type="button" title="Altro">⋯</button>
+      </div>
+      <input id="search" class="search" placeholder="Cerca tra gli amici..." aria-label="Cerca">
+      <div id="contacts" class="contacts"></div>
+      <footer class="main-footer">🔒 Le chat restano solo su questo dispositivo</footer>
+    </section>
+  </div>
+
+  <!-- Finestra di chat (modello) -->
+  <template id="tpl-chat">
+    <section class="window chat-window">
+      <header class="titlebar drag">
+        <span class="status-dot"></span><span class="title"></span>
+        <span class="spacer"></span>
+        <button class="tb-btn minimize" title="Riduci" type="button">_</button>
+        <button class="tb-btn close" title="Chiudi" type="button">✕</button>
+      </header>
+      <div class="chat-head">
+        <div class="avatar"></div>
+        <div class="chat-head-info">
+          <div class="peer-name"></div>
+          <div class="peer-psm"></div>
+        </div>
+        <span class="link-state" title=""></span>
+      </div>
+      <div class="chat-tools">
+        <button type="button" data-act="video" title="Videochiamata">📹</button>
+        <button type="button" data-act="audio" title="Chiamata vocale">📞</button>
+        <button type="button" data-act="file" title="Invia file">📎</button>
+        <button type="button" data-act="nudge" title="Manda un trillo">〰️ Trillo</button>
+        <span class="spacer"></span>
+        <button type="button" data-act="info" title="Info e sicurezza">🛡️</button>
+      </div>
+      <div class="call-area" hidden>
+        <video class="remote-video" autoplay playsinline></video>
+        <video class="local-video" autoplay playsinline muted></video>
+        <div class="call-status"></div>
+        <div class="call-controls">
+          <button type="button" data-call="mic" title="Microfono">🎙️</button>
+          <button type="button" data-call="cam" title="Videocamera">🎥</button>
+          <button type="button" data-call="end" class="danger" title="Termina">⏹ Chiudi</button>
+        </div>
+      </div>
+      <div class="messages" aria-live="polite"></div>
+      <div class="typing" hidden></div>
+      <div class="emoji-panel" hidden></div>
+      <form class="composer">
+        <div class="composer-tools">
+          <button type="button" data-act="emoji" title="Emoticon">🙂</button>
+          <button type="button" data-act="voice" title="Messaggio vocale (clic per iniziare/finire)">🎤</button>
+          <span class="rec-indicator" hidden>● REC <span class="rec-time">0:00</span></span>
+        </div>
+        <div class="composer-row">
+          <textarea rows="2" placeholder="Scrivi un messaggio..." aria-label="Messaggio"></textarea>
+          <button class="btn primary send" type="submit">Invia</button>
+        </div>
+      </form>
+      <input type="file" class="file-input" hidden multiple>
+    </section>
+  </template>
+
+  <div id="modal" class="modal" hidden>
+    <div class="window modal-window">
+      <header class="titlebar"><span class="modal-title"></span><span class="spacer"></span><button class="tb-btn modal-close" type="button">✕</button></header>
+      <div class="modal-body"></div>
+    </div>
+  </div>
+  <div id="toasts"></div>
+</body>
+</html>

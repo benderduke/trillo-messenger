@@ -1,0 +1,1532 @@
+// Trillo Messenger - applicazione client.
+import * as C from './crypto.js';
+import { LocalStore } from './db.js';
+import { PeerLink } from './peer.js';
+import { sounds } from './sounds.js';
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const h = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+  return el;
+};
+
+const STATUS_LABEL = { online: 'Online', busy: 'Occupato', away: 'Torno subito', invisible: 'Invisibile', offline: 'Offline' };
+const MAX_FILE = 500 * 1024 * 1024;
+const MAX_VOICE_SEC = 120;
+const NUDGE_COOLDOWN = 5000;
+const EMOJI = '🙂 😄 😂 😉 😊 😍 😘 😎 🤔 😮 😢 😭 😠 😛 😴 🥳 👍 👎 👋 🙏 ❤️ 💔 🔥 ⭐ 🎉 🎂 ☕ 🍕 🍺 🎵 📞 💡 🌞 🌧️ 🐱 🐶'.split(' ');
+const EMOTICONS = { ':)': '🙂', ':-)': '🙂', ':(': '🙁', ':-(': '🙁', ';)': '😉', ';-)': '😉', ':D': '😄', ':-D': '😄', ':P': '😛', ':p': '😛', ':O': '😮', ':o': '😮', ":'(": '😢', '8)': '😎', ':@': '😠', '<3': '❤️', '</3': '💔', '(y)': '👍', '(n)': '👎' };
+
+const S = {
+  store: null,
+  session: null, // { token, username, privateKey }
+  me: null,
+  friends: new Map(),
+  chats: new Map(),
+  ws: null,
+  wsBackoff: 1000,
+  serverQueue: Promise.resolve(),
+  reqs: new Map(),
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  call: null,
+  z: 10,
+  progress: new Map(),
+  stopped: false,
+  invite: null,
+  initialSync: false,
+};
+const me = () => S.session.username;
+
+// ======================================================================= avvio
+boot();
+
+async function boot() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  parseInvite();
+  // link d'invito aperto mentre l'app e' gia' caricata
+  addEventListener('hashchange', () => {
+    parseInvite();
+    if (S.invite && S.initialSync && !S.stopped) processInvite();
+    else if (S.invite && !S.session) $('#invite-banner').hidden = false;
+  });
+  setupTabGuard();
+  fetch('/api/config')
+    .then((r) => r.json())
+    .then((c) => c.iceServers && (S.iceServers = c.iceServers))
+    .catch(() => {});
+  setupAuthUI();
+  setupMainUI();
+  const last = localStorage.getItem('trillo.lastUser');
+  if (last) {
+    try {
+      const store = await LocalStore.open(last);
+      const session = await store.get('session');
+      if (session && session.privateKey) {
+        S.store = store;
+        S.session = session;
+        return startApp();
+      }
+    } catch (e) {
+      console.warn(e);
+    }
+  }
+  showAuth();
+}
+
+function parseInvite() {
+  const m = location.hash.match(/invite=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)/);
+  if (m) {
+    sessionStorage.setItem('trillo.invite', JSON.stringify({ token: m[1], fp: m[2] }));
+    history.replaceState(null, '', location.pathname);
+  }
+  const saved = sessionStorage.getItem('trillo.invite');
+  S.invite = saved ? JSON.parse(saved) : null;
+}
+
+// Una sola scheda attiva per volta: evita doppie connessioni P2P.
+function setupTabGuard() {
+  if (!('BroadcastChannel' in window)) return;
+  const bc = new BroadcastChannel('trillo-tabs');
+  bc.postMessage('claim');
+  bc.onmessage = (e) => {
+    if (e.data !== 'claim' || !S.session || S.stopped) return;
+    S.stopped = true;
+    try {
+      S.ws && S.ws.close();
+    } catch {}
+    for (const f of S.friends.values()) f.link && f.link.close();
+    modal('Trillo è aperto altrove', (body, close) => {
+      body.append(h('p', { text: 'Hai aperto Trillo in un\'altra scheda o finestra. Qui è stato messo in pausa.' }));
+      body.append(h('div', { class: 'actions' }, h('button', { class: 'btn primary', text: 'Usa qui', onclick: () => location.reload() })));
+    }, { closable: false });
+  };
+}
+
+// ======================================================================= accesso
+let authMode = 'login';
+function setupAuthUI() {
+  document.querySelectorAll('#auth .tab').forEach((t) =>
+    t.addEventListener('click', () => {
+      authMode = t.dataset.mode;
+      document.querySelectorAll('#auth .tab').forEach((x) => x.classList.toggle('active', x === t));
+      document.querySelectorAll('#auth .reg-only').forEach((x) => (x.hidden = authMode !== 'register'));
+      $('#auth-submit').textContent = authMode === 'login' ? 'Accedi' : 'Crea account';
+      $('#auth-form [name=password]').autocomplete = authMode === 'login' ? 'current-password' : 'new-password';
+      $('#auth-error').textContent = '';
+    })
+  );
+  $('#auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const btn = $('#auth-submit');
+    const err = $('#auth-error');
+    err.textContent = '';
+    const username = form.username.value.trim().toLowerCase();
+    const password = form.password.value;
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = 'Un attimo...';
+    try {
+      if (authMode === 'register') {
+        if (password !== form.password2.value) throw new Error('Le password non coincidono');
+        await register(username, form.displayName.value.trim() || username, password);
+      } else await login(username, password);
+      form.reset();
+      startApp();
+    } catch (ex) {
+      err.textContent = ex.message || 'Errore';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  });
+}
+
+async function api(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Errore del server');
+  return data;
+}
+
+async function register(username, displayName, password) {
+  const identity = await C.generateIdentity();
+  const authSalt = C.b64.enc(C.randomBytes(16));
+  const [authKey, encPrivateKey, publicKey] = await Promise.all([
+    C.deriveAuthKey(password, authSalt),
+    C.wrapPrivateKey(identity.privateKey, password),
+    C.exportPublic(identity.publicKey),
+  ]);
+  const res = await api('/api/register', { username, displayName, authKey, authSalt, publicKey, encPrivateKey });
+  const privateKey = await C.unwrapPrivateKey(encPrivateKey, password);
+  await saveSession(res, privateKey);
+}
+
+async function login(username, password) {
+  const pre = await fetch('/api/prelogin?username=' + encodeURIComponent(username)).then((r) => r.json());
+  const authKey = await C.deriveAuthKey(password, pre.authSalt);
+  const res = await api('/api/login', { username, authKey });
+  let privateKey;
+  try {
+    privateKey = await C.unwrapPrivateKey(res.user.encPrivateKey, password);
+  } catch {
+    throw new Error('Impossibile sbloccare la chiave di cifratura');
+  }
+  await saveSession(res, privateKey);
+}
+
+async function saveSession(res, privateKey) {
+  const username = res.user.username;
+  S.store = await LocalStore.open(username);
+  S.session = { token: res.token, username, privateKey };
+  await S.store.set('session', S.session);
+  localStorage.setItem('trillo.lastUser', username);
+}
+
+function showAuth(message) {
+  $('#main').hidden = true;
+  $('#auth').hidden = false;
+  $('#invite-banner').hidden = !S.invite;
+  if (message) $('#auth-error').textContent = message;
+}
+
+async function logout(wipe) {
+  S.stopped = true;
+  try {
+    await api('/api/logout', { token: S.session.token });
+  } catch {}
+  try {
+    S.ws && S.ws.close();
+  } catch {}
+  if (S.call) endCall(true, 'ended');
+  for (const f of S.friends.values()) f.link && f.link.close();
+  const u = S.session.username;
+  if (wipe) {
+    S.store.db.close();
+    await LocalStore.destroy(u);
+  } else await S.store.del('session');
+  localStorage.removeItem('trillo.lastUser');
+  location.reload();
+}
+
+// ======================================================================= server
+function startApp() {
+  S.stopped = false;
+  $('#auth').hidden = true;
+  $('#main').hidden = false;
+  connect();
+}
+
+function connect() {
+  if (S.stopped) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = (S.ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(S.session.token)}`));
+  ws.onopen = () => {
+    S.wsBackoff = 1000;
+    setConn(true);
+  };
+  ws.onmessage = (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    S.serverQueue = S.serverQueue.then(() => onServer(m)).catch((err) => console.error('server msg', m.t, err));
+  };
+  ws.onclose = () => {
+    setConn(false);
+    if (S.ws !== ws || S.stopped) return;
+    setTimeout(connect, S.wsBackoff);
+    S.wsBackoff = Math.min(S.wsBackoff * 2, 30000);
+  };
+}
+
+function wsSend(obj) {
+  if (S.ws && S.ws.readyState === 1) {
+    S.ws.send(JSON.stringify(obj));
+    return true;
+  }
+  return false;
+}
+
+let reqCounter = 0;
+function request(obj, replyType) {
+  return new Promise((resolve, reject) => {
+    const reqId = ++reqCounter;
+    S.reqs.set(reqId, resolve);
+    if (!wsSend({ ...obj, reqId })) {
+      S.reqs.delete(reqId);
+      reject(new Error('Non sei connesso al server'));
+    }
+    setTimeout(() => S.reqs.has(reqId) && (S.reqs.delete(reqId), reject(new Error('Il server non risponde'))), 15000);
+  });
+}
+
+function setConn(ok) {
+  const d = $('#conn-dot');
+  d.className = 'conn-dot ' + (ok ? 'ok' : 'bad');
+  d.title = ok ? 'Connesso al server' : 'Disconnesso, riprovo...';
+}
+
+async function onServer(m) {
+  if (m.reqId && S.reqs.has(m.reqId)) {
+    S.reqs.get(m.reqId)(m);
+    S.reqs.delete(m.reqId);
+    return;
+  }
+  switch (m.t) {
+    case 'auth-failed':
+      S.stopped = true;
+      await S.store.del('session');
+      localStorage.removeItem('trillo.lastUser');
+      showAuth('Sessione scaduta, accedi di nuovo.');
+      break;
+    case 'state': {
+      setMe(m.me);
+      const wanted = localStorage.getItem('trillo.status.' + me());
+      if (wanted && wanted !== m.me.status) wsSend({ t: 'presence', status: wanted });
+      const names = new Set(m.friends.map((f) => f.username));
+      for (const [u, f] of S.friends) if (!names.has(u)) removeFriendLocal(f);
+      for (const p of m.friends) await upsertFriend(p, { quiet: true });
+      S.initialSync = true;
+      renderContacts();
+      if (S.invite) processInvite();
+      break;
+    }
+    case 'self':
+      setMe(m.me);
+      break;
+    case 'presence':
+      await upsertFriend(m.friend);
+      break;
+    case 'friend-added': {
+      await upsertFriend(m.friend, { quiet: true });
+      renderContacts();
+      const f = S.friends.get(m.friend.username);
+      await systemMessage(f, `Tu e ${f.profile.displayName} ora siete amici.`);
+      toast('Nuovo amico', `${f.profile.displayName} ha accettato il tuo invito`, () => openChat(f));
+      sounds.play('online');
+      break;
+    }
+    case 'friend-removed': {
+      const f = S.friends.get(m.username);
+      if (f) removeFriendLocal(f);
+      renderContacts();
+      break;
+    }
+    case 'signal':
+      await onSignal(m.from, m.data);
+      break;
+    case 'relay-batch': {
+      const ids = [];
+      for (const it of m.items) {
+        ids.push(it.id);
+        await onIncoming(it.from, it.data, 'relay').catch((e) => console.warn(e));
+      }
+      wsSend({ t: 'relay-ack', ids });
+      break;
+    }
+    case 'relay-stored': {
+      const msg = await S.store.getMessage(m.id);
+      if (msg && msg.status === 'sending') setStatus(msg, 'queued');
+      break;
+    }
+    case 'relay-rejected': {
+      const msg = await S.store.getMessage(m.id);
+      if (msg) setStatus(msg, 'failed');
+      break;
+    }
+  }
+}
+
+// ======================================================================= profilo
+function setMe(p) {
+  S.me = p;
+  $('#me-name').value = p.displayName;
+  $('#me-psm').value = p.psm || '';
+  $('#me-status').value = p.status || 'online';
+  const av = $('#me-avatar');
+  paintAvatar(av, p.username, p.displayName);
+  av.dataset.status = p.status || 'online';
+}
+
+function paintAvatar(el, username, name) {
+  let hash = 0;
+  for (const ch of username) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const hue = hash % 360;
+  el.style.background = `linear-gradient(135deg, hsl(${hue} 70% 62%), hsl(${(hue + 40) % 360} 65% 45%))`;
+  el.textContent = (name || username).trim().charAt(0).toUpperCase();
+}
+
+function setupMainUI() {
+  const commit = (field) => () => {
+    const v = $(field === 'psm' ? '#me-psm' : '#me-name').value.trim();
+    if (field === 'displayName' && !v) return setMe(S.me);
+    if (S.me && S.me[field] !== v) {
+      S.me[field] = v;
+      wsSend({ t: 'presence', [field]: v });
+    }
+  };
+  for (const [id, field] of [['#me-name', 'displayName'], ['#me-psm', 'psm']]) {
+    $(id).addEventListener('change', commit(field));
+    $(id).addEventListener('keydown', (e) => e.key === 'Enter' && e.target.blur());
+  }
+  $('#me-status').addEventListener('change', (e) => {
+    localStorage.setItem('trillo.status.' + me(), e.target.value);
+    $('#me-avatar').dataset.status = e.target.value;
+    wsSend({ t: 'presence', status: e.target.value });
+  });
+  $('#btn-add').addEventListener('click', createInvite);
+  $('#search').addEventListener('input', renderContacts);
+  const soundBtn = $('#btn-sound');
+  const paintSound = () => (soundBtn.textContent = sounds.muted ? '🔇' : '🔊');
+  paintSound();
+  soundBtn.addEventListener('click', () => {
+    sounds.muted = !sounds.muted;
+    localStorage.setItem('trillo.muted', sounds.muted ? '1' : '0');
+    paintSound();
+  });
+  const notifyBtn = $('#btn-notify');
+  if (!('Notification' in window)) notifyBtn.hidden = true;
+  else if (Notification.permission === 'granted') notifyBtn.hidden = true;
+  notifyBtn.addEventListener('click', async () => {
+    const p = await Notification.requestPermission();
+    if (p === 'granted') notifyBtn.hidden = true;
+  });
+  $('#btn-menu').addEventListener('click', showMenu);
+  $('#main').addEventListener('pointerdown', () => focusWindow($('#main')));
+}
+
+function showMenu() {
+  modal('Il mio account', async (body, close) => {
+    const fp = await C.fingerprint(S.me.publicKey);
+    body.append(
+      h('p', {}, 'Sei connesso come ', h('b', { text: S.me.displayName }), ` (@${S.me.username}).`),
+      h('p', { class: 'hint', text: 'Impronta della tua chiave pubblica: ' + fp }),
+      h(
+        'div',
+        { class: 'menu-list' },
+        h('button', { class: 'btn', text: 'Esci', onclick: () => logout(false) }),
+        h('button', {
+          class: 'btn danger',
+          text: 'Esci e cancella le chat da questo dispositivo',
+          onclick: () => confirmBox('Cancellare tutte le chat salvate su questo dispositivo? Non si possono recuperare.').then((ok) => ok && logout(true)),
+        })
+      )
+    );
+  });
+}
+
+// ======================================================================= amici
+async function upsertFriend(p, { quiet = false } = {}) {
+  let f = S.friends.get(p.username);
+  const wasOnline = f ? f.profile.online : false;
+  if (!f) {
+    f = { profile: p, unread: 0, link: null, frags: new Map(), outgoing: new Map(), incoming: new Map(), lastNudge: 0 };
+    S.friends.set(p.username, f);
+    f.key = await C.deriveFriendKey(S.session.privateKey, me(), p.publicKey, p.username);
+    await checkPin(f);
+  } else {
+    if (p.publicKey.x !== f.profile.publicKey.x || p.publicKey.y !== f.profile.publicKey.y) {
+      f.key = await C.deriveFriendKey(S.session.privateKey, me(), p.publicKey, p.username);
+      f.profile = p;
+      await checkPin(f);
+    }
+    f.profile = p;
+  }
+  if (p.online && !f.link && !S.stopped) ensureLink(f);
+  if (!p.online && f.link) f.link.close();
+  if (!quiet && p.online && !wasOnline && S.initialSync) {
+    sounds.play('online');
+    toast(p.displayName, 'è appena entrato in linea', () => openChat(f));
+  }
+  if (!quiet) renderContacts();
+  updateChatHeader(f);
+}
+
+// "Trust on first use": ricordiamo l'impronta della chiave e avvisiamo se cambia.
+async function checkPin(f, verified = false) {
+  const pins = (await S.store.get('pins')) || {};
+  const fp = await C.fingerprint(f.profile.publicKey);
+  const old = pins[f.profile.username];
+  if (old && old.fp !== fp) {
+    await systemMessage(f, `⚠️ La chiave di sicurezza di ${f.profile.displayName} è cambiata. Verificate il numero di sicurezza (🛡️) prima di condividere cose riservate.`);
+    toast('Attenzione', `La chiave di ${f.profile.displayName} è cambiata`, () => openChat(f));
+  }
+  if (!old || old.fp !== fp || verified) {
+    pins[f.profile.username] = { fp, verified: verified || (old && old.fp === fp && old.verified) || false };
+    await S.store.set('pins', pins);
+  }
+}
+
+function removeFriendLocal(f) {
+  if (S.call && S.call.f === f) endCall(false, 'ended');
+  f.link && f.link.close();
+  S.friends.delete(f.profile.username);
+  const chat = S.chats.get(f.profile.username);
+  if (chat) closeChat(chat);
+}
+
+function renderContacts() {
+  const box = $('#contacts');
+  const q = $('#search').value.trim().toLowerCase();
+  box.textContent = '';
+  const all = [...S.friends.values()].sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName));
+  if (!all.length) {
+    box.append(h('div', { class: 'empty' }, 'Non hai ancora amici.', h('br'), 'Clicca su “Aggiungi amico” per creare un link d\'invito e mandalo a chi vuoi.'));
+    updateTitle();
+    return;
+  }
+  const match = (f) => !q || f.profile.displayName.toLowerCase().includes(q) || f.profile.username.includes(q);
+  const groups = [
+    ['Online', all.filter((f) => f.profile.online && match(f))],
+    ['Offline', all.filter((f) => !f.profile.online && match(f))],
+  ];
+  for (const [name, list] of groups) {
+    const collapsed = localStorage.getItem('trillo.collapse.' + name) === '1';
+    const title = h('div', { class: 'group-title' + (collapsed ? ' collapsed' : ''), text: `${name} (${list.length})` });
+    title.addEventListener('click', () => {
+      localStorage.setItem('trillo.collapse.' + name, collapsed ? '0' : '1');
+      renderContacts();
+    });
+    box.append(title);
+    if (collapsed) continue;
+    for (const f of list) {
+      const av = h('div', { class: 'avatar small', dataset: { status: f.profile.status } });
+      paintAvatar(av, f.profile.username, f.profile.displayName);
+      const status = f.profile.online && f.profile.status !== 'online' ? ` (${STATUS_LABEL[f.profile.status]})` : '';
+      box.append(
+        h(
+          'div',
+          { class: 'contact' + (f.profile.online ? '' : ' offline'), tabindex: 0, onclick: () => openChat(f), onkeydown: (e) => e.key === 'Enter' && openChat(f) },
+          av,
+          h('div', { class: 'c-text' }, h('div', { class: 'c-name', text: f.profile.displayName + status }), h('div', { class: 'c-psm', text: f.profile.psm || '' })),
+          f.unread ? h('span', { class: 'badge', text: String(f.unread) }) : null
+        )
+      );
+    }
+  }
+  updateTitle();
+}
+
+function updateTitle() {
+  const n = [...S.friends.values()].reduce((a, f) => a + f.unread, 0);
+  document.title = n ? `(${n}) Trillo Messenger` : 'Trillo Messenger';
+}
+
+// ======================================================================= inviti
+async function createInvite() {
+  try {
+    const res = await request({ t: 'invite-create' });
+    const fp = await C.fingerprint(S.me.publicKey);
+    const link = `${location.origin}/#invite=${res.token}.${fp}`;
+    modal('Aggiungi un amico', (body) => {
+      const input = h('input', { class: 'link-box', readonly: true, value: link });
+      body.append(
+        h('p', { text: 'Manda questo link alla persona che vuoi aggiungere. Funziona una sola volta e scade tra 7 giorni.' }),
+        input,
+        h('p', { class: 'hint', text: 'Chiunque abbia il link può diventare tuo amico: mandalo solo a chi vuoi tu. Il link contiene anche l\'impronta della tua chiave, così chi lo apre può verificare che sei proprio tu.' }),
+        h(
+          'div',
+          { class: 'actions' },
+          navigator.share ? h('button', { class: 'btn', text: 'Condividi...', onclick: () => navigator.share({ title: 'Trillo Messenger', text: 'Aggiungimi su Trillo!', url: link }).catch(() => {}) }) : null,
+          h('button', {
+            class: 'btn primary',
+            text: 'Copia link',
+            onclick: async (e) => {
+              try {
+                await navigator.clipboard.writeText(link);
+              } catch {
+                input.select();
+                document.execCommand('copy');
+              }
+              e.target.textContent = 'Copiato ✓';
+            },
+          })
+        )
+      );
+      setTimeout(() => input.select(), 50);
+    });
+  } catch (e) {
+    toast('Errore', e.message);
+  }
+}
+
+async function processInvite() {
+  const inv = S.invite;
+  S.invite = null;
+  sessionStorage.removeItem('trillo.invite');
+  let info;
+  try {
+    info = await request({ t: 'invite-info', token: inv.token });
+  } catch (e) {
+    return toast('Invito', e.message);
+  }
+  if (info.error) return modal('Invito', (b) => b.append(h('p', { text: info.error })));
+  const from = info.from;
+  if (from.username === me()) return modal('Invito', (b) => b.append(h('p', { text: 'Questo è un tuo invito: mandalo a un amico!' })));
+  if (S.friends.has(from.username)) return modal('Invito', (b) => b.append(h('p', { text: `Tu e ${from.displayName} siete già amici.` })));
+  const fp = await C.fingerprint(from.publicKey);
+  if (fp !== inv.fp) {
+    return modal('Invito bloccato', (b) =>
+      b.append(h('p', { class: 'warn-text', text: 'La chiave ricevuta dal server non corrisponde a quella nel link.' }), h('p', { text: 'Qualcuno potrebbe aver manomesso l\'invito. Chiedi al tuo amico un nuovo link.' }))
+    );
+  }
+  modal('Nuovo invito', (body, close) => {
+    body.append(
+      h('p', {}, h('b', { text: from.displayName }), ` (@${from.username}) vuole aggiungerti alla sua lista amici.`),
+      h('p', { class: 'ok-text', text: '✓ Impronta della chiave verificata' }),
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { class: 'btn', text: 'Ignora', onclick: close }),
+        h('button', {
+          class: 'btn primary',
+          text: 'Accetta',
+          onclick: async () => {
+            close();
+            try {
+              const res = await request({ t: 'invite-accept', token: inv.token });
+              if (res.error) throw new Error(res.error);
+              await upsertFriend(res.friend, { quiet: true });
+              const f = S.friends.get(res.friend.username);
+              await checkPin(f, true);
+              renderContacts();
+              await systemMessage(f, `Tu e ${f.profile.displayName} ora siete amici.`);
+              openChat(f);
+            } catch (e) {
+              toast('Invito', e.message);
+            }
+          },
+        })
+      )
+    );
+  });
+}
+
+// ======================================================================= P2P
+function ensureLink(f) {
+  const link = new PeerLink({
+    polite: me() > f.profile.username,
+    iceServers: S.iceServers,
+    sendSignal: (payload) => sendSignal(f, payload),
+  });
+  f.link = link;
+  link.addEventListener('open', () => {
+    updateChatHeader(f);
+  });
+  link.addEventListener('close', () => {
+    if (f.link === link) f.link = null;
+    if (!link.closed) link.close();
+    if (S.call && S.call.f === f && S.call.link === link) endCall(false, 'lost');
+    for (const [, t] of f.incoming) failTransfer(t.msgId);
+    for (const [id] of f.outgoing) failTransfer(id);
+    f.incoming.clear();
+    f.outgoing.clear();
+    updateChatHeader(f);
+    if (f.link === null && f.profile.online && S.friends.has(f.profile.username) && !S.stopped) {
+      setTimeout(() => !f.link && f.profile.online && !S.stopped && S.friends.has(f.profile.username) && ensureLink(f), 3000);
+    }
+  });
+  link.addEventListener('state', (e) => {
+    if (e.detail === 'failed') link.close();
+    updateChatHeader(f);
+  });
+  link.addEventListener('message', (e) => onWire(f, e.detail));
+  link.addEventListener('chunk', (e) => onChunk(f, e.detail));
+  link.addEventListener('track', (e) => onTrack(f, e.detail));
+  return link;
+}
+
+async function sendSignal(f, payload) {
+  const data = await C.seal(f.key, payload, `sig:${me()}>${f.profile.username}`);
+  wsSend({ t: 'signal', to: f.profile.username, data });
+}
+
+async function onSignal(from, data) {
+  const f = S.friends.get(from);
+  if (!f || S.stopped) return;
+  let payload;
+  try {
+    payload = await C.open(f.key, data, `sig:${from}>${me()}`);
+  } catch {
+    return console.warn('segnale non autentico scartato');
+  }
+  if (f.link && f.link.remoteSid && payload.sid !== f.link.remoteSid) {
+    // L'amico ha riaperto l'app: ricominciamo da capo.
+    const old = f.link;
+    f.link = null;
+    old.close();
+  }
+  if (!f.link) ensureLink(f);
+  f.link.handleSignal(payload);
+}
+
+const FRAG = 60000;
+function sendWire(f, sealed) {
+  if (sealed.length <= FRAG) return f.link.send(JSON.stringify({ s: sealed }));
+  const id = C.randomId();
+  const n = Math.ceil(sealed.length / FRAG);
+  for (let i = 0; i < n; i++) f.link.send(JSON.stringify({ fr: id, i, n, d: sealed.slice(i * FRAG, (i + 1) * FRAG) }));
+  return true;
+}
+
+function onWire(f, str) {
+  let w;
+  try {
+    w = JSON.parse(str);
+  } catch {
+    return;
+  }
+  if (w.s) return onIncoming(f.profile.username, w.s, 'p2p');
+  if (w.fr) {
+    let parts = f.frags.get(w.fr);
+    if (!parts) f.frags.set(w.fr, (parts = []));
+    parts[w.i] = w.d;
+    if (parts.filter(Boolean).length === w.n) {
+      f.frags.delete(w.fr);
+      onIncoming(f.profile.username, parts.join(''), 'p2p');
+    }
+  }
+}
+
+// Invia un oggetto cifrato: diretto se c'e' il canale P2P, altrimenti tramite la
+// coda del server (solo se consentito). Restituisce 'p2p', 'relay' o false.
+async function sendPayload(f, obj, { p2pOnly = false } = {}) {
+  const sealed = await C.seal(f.key, obj, `${me()}>${f.profile.username}`);
+  if (f.link && f.link.isOpen) {
+    sendWire(f, sealed);
+    return 'p2p';
+  }
+  if (p2pOnly) return false;
+  if (wsSend({ t: 'relay', to: f.profile.username, id: obj.id || C.randomId(), data: sealed })) return 'relay';
+  return false;
+}
+
+async function onIncoming(from, sealed, via) {
+  const f = S.friends.get(from);
+  if (!f) return;
+  let p;
+  try {
+    p = await C.open(f.key, sealed, `${from}>${me()}`);
+  } catch {
+    return console.warn('messaggio non decifrabile scartato');
+  }
+  switch (p.k) {
+    case 'msg':
+    case 'nudge':
+    case 'voice': {
+      const msg = { id: p.id, peer: from, dir: 'in', ts: p.ts, type: p.k === 'msg' ? 'text' : p.k, text: p.text };
+      if (p.k === 'voice') {
+        msg.blob = C.b64ToBlob(p.data, p.mime);
+        msg.duration = p.duration;
+      }
+      sendPayload(f, { k: 'ack', ids: [p.id] });
+      if (await S.store.addMessage(msg)) onNewIncoming(f, msg);
+      break;
+    }
+    case 'ack':
+      for (const id of p.ids || []) {
+        const msg = await S.store.getMessage(id);
+        if (msg && msg.dir === 'out' && msg.status !== 'delivered') setStatus(msg, 'delivered');
+      }
+      break;
+    case 'typing':
+      showTyping(f);
+      break;
+    case 'file-offer': {
+      if (via !== 'p2p') return;
+      const msg = { id: p.id, peer: from, dir: 'in', ts: p.ts, type: 'file', name: String(p.name).slice(0, 200), size: p.size, mime: p.mime || 'application/octet-stream', transfer: p.transfer, status: 'offered' };
+      if (await S.store.addMessage(msg)) onNewIncoming(f, msg);
+      break;
+    }
+    case 'file-accept': {
+      const out = f.outgoing.get(p.id);
+      if (out) sendFileData(f, out);
+      break;
+    }
+    case 'file-reject': {
+      f.outgoing.delete(p.id);
+      const msg = await S.store.getMessage(p.id);
+      if (msg) setStatus(msg, 'rejected');
+      break;
+    }
+    case 'call':
+      onCallSignal(f, p);
+      break;
+  }
+}
+
+async function onNewIncoming(f, msg) {
+  const chat = S.chats.get(f.profile.username);
+  const wide = matchMedia('(min-width: 721px)').matches;
+  if (!chat && wide) openChat(f, { background: true });
+  const c = S.chats.get(f.profile.username);
+  if (c) {
+    appendMessage(c, msg);
+    clearTyping(f);
+  }
+  const focusedHere = c && document.hasFocus() && c.el.classList.contains('focused') && !c.el.classList.contains('minimized');
+  if (!focusedHere) {
+    f.unread++;
+    renderContacts();
+  }
+  if (msg.type === 'nudge') {
+    sounds.play('nudge');
+    if (c) shake(c.el);
+    shake($('#main'));
+    if (navigator.vibrate) navigator.vibrate([100, 50, 100, 50, 200]);
+  } else sounds.play('message');
+  const preview = msg.type === 'text' ? msg.text : msg.type === 'nudge' ? 'ti ha mandato un trillo!' : msg.type === 'voice' ? '🎤 Messaggio vocale' : '📎 ' + msg.name;
+  if (!focusedHere) {
+    if (document.hidden) notify(f.profile.displayName, preview, f);
+    else if (!c || !wide) toast(f.profile.displayName, preview, () => openChat(f));
+  }
+}
+
+async function setStatus(msg, status) {
+  msg.status = status;
+  await S.store.updateMessage(msg);
+  refreshMessage(msg);
+}
+
+async function systemMessage(f, text) {
+  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'sys', ts: Date.now(), type: 'system', text };
+  await S.store.addMessage(msg);
+  const c = S.chats.get(f.profile.username);
+  if (c) appendMessage(c, msg);
+}
+
+// ======================================================================= invio
+function convertEmoticons(text) {
+  return text.replace(/(^|\s)(:-?\)|:-?\(|;-?\)|:-?D|:P|:p|:O|:o|:'\(|8\)|:@|<\/?3|\(y\)|\(n\))(?=\s|$)/g, (m, pre, tok) => pre + (EMOTICONS[tok] || tok));
+}
+
+async function sendText(f, text) {
+  text = convertEmoticons(text.trim());
+  if (!text) return;
+  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'text', text, status: 'sending' };
+  await S.store.addMessage(msg);
+  appendMessage(S.chats.get(f.profile.username), msg);
+  const via = await sendPayload(f, { k: 'msg', id: msg.id, ts: msg.ts, text });
+  if (via === 'p2p') setStatus(msg, 'sent');
+  else if (!via) setStatus(msg, 'failed');
+}
+
+async function sendNudge(f) {
+  const chat = S.chats.get(f.profile.username);
+  if (Date.now() - f.lastNudge < NUDGE_COOLDOWN) return systemMessage(f, 'Calma! Puoi mandare un trillo ogni pochi secondi.');
+  f.lastNudge = Date.now();
+  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'nudge', status: 'sending' };
+  await S.store.addMessage(msg);
+  appendMessage(chat, msg);
+  shake(chat.el);
+  sounds.play('nudge');
+  const via = await sendPayload(f, { k: 'nudge', id: msg.id, ts: msg.ts });
+  setStatus(msg, via === 'p2p' ? 'sent' : via ? msg.status : 'failed');
+}
+
+async function sendVoice(f, blob, duration) {
+  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'voice', blob, duration, status: 'sending' };
+  await S.store.addMessage(msg);
+  appendMessage(S.chats.get(f.profile.username), msg);
+  const data = await C.blobToB64(blob);
+  const via = await sendPayload(f, { k: 'voice', id: msg.id, ts: msg.ts, mime: blob.type, data, duration });
+  if (via === 'p2p') setStatus(msg, 'sent');
+  else if (!via) setStatus(msg, 'failed');
+}
+
+async function offerFile(f, file) {
+  if (!f.link || !f.link.isOpen) return systemMessage(f, `I file viaggiano solo in diretta: ${f.profile.displayName} deve essere online.`);
+  if (file.size > MAX_FILE) return systemMessage(f, `“${file.name}” è troppo grande (massimo 500 MB).`);
+  if (!file.size) return;
+  const transfer = crypto.getRandomValues(new Uint32Array(1))[0];
+  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'file', name: file.name, size: file.size, mime: file.type || 'application/octet-stream', transfer, status: 'offered', blob: file };
+  await S.store.addMessage(msg);
+  appendMessage(S.chats.get(f.profile.username), msg);
+  f.outgoing.set(msg.id, { msgId: msg.id, transfer, file });
+  await sendPayload(f, { k: 'file-offer', id: msg.id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, transfer }, { p2pOnly: true });
+}
+
+async function sendFileData(f, out) {
+  const msg = await S.store.getMessage(out.msgId);
+  if (!msg) return;
+  await setStatus(msg, 'sending');
+  let last = 0;
+  try {
+    await f.link.sendFile(out.transfer, out.file, (p) => {
+      if (p - last > 0.01 || p === 1) {
+        last = p;
+        S.progress.set(msg.id, p);
+        refreshProgress(msg.id);
+      }
+    });
+    f.outgoing.delete(out.msgId);
+    S.progress.delete(msg.id);
+    await setStatus(msg, 'done');
+  } catch {
+    failTransfer(msg.id);
+  }
+}
+
+async function acceptFile(f, msg) {
+  if (!f.link || !f.link.isOpen) return setStatus(msg, 'failed');
+  f.incoming.set(msg.transfer, { msgId: msg.id, size: msg.size, chunks: [], received: 0, last: 0 });
+  await setStatus(msg, 'receiving');
+  await sendPayload(f, { k: 'file-accept', id: msg.id }, { p2pOnly: true });
+}
+
+async function rejectFile(f, msg) {
+  await setStatus(msg, 'rejected');
+  await sendPayload(f, { k: 'file-reject', id: msg.id }, { p2pOnly: true });
+}
+
+async function onChunk(f, { transfer, data }) {
+  const t = f.incoming.get(transfer);
+  if (!t) return;
+  t.chunks.push(data);
+  t.received += data.byteLength;
+  const p = t.received / t.size;
+  if (p - t.last > 0.01) {
+    t.last = p;
+    S.progress.set(t.msgId, p);
+    refreshProgress(t.msgId);
+  }
+  if (t.received >= t.size) {
+    f.incoming.delete(transfer);
+    S.progress.delete(t.msgId);
+    const msg = await S.store.getMessage(t.msgId);
+    msg.blob = new Blob(t.chunks, { type: msg.mime });
+    msg.status = 'done';
+    await S.store.updateMessage(msg);
+    refreshMessage(msg);
+    sounds.play('message');
+  }
+}
+
+async function failTransfer(msgId) {
+  S.progress.delete(msgId);
+  const msg = await S.store.getMessage(msgId);
+  if (msg && ['offered', 'sending', 'receiving'].includes(msg.status)) setStatus(msg, 'failed');
+}
+
+// ======================================================================= finestre di chat
+function openChat(f, { background = false } = {}) {
+  const u = f.profile.username;
+  let chat = S.chats.get(u);
+  if (chat) {
+    chat.el.classList.remove('minimized');
+    if (!background) focusWindow(chat.el);
+    markRead(f);
+    return chat;
+  }
+  const el = $('#tpl-chat').content.firstElementChild.cloneNode(true);
+  chat = { f, el, urls: [], typingTimer: null, rec: null };
+  S.chats.set(u, chat);
+  const n = S.chats.size - 1;
+  el.style.left = Math.min(370 + n * 30, Math.max(0, innerWidth - 480)) + 'px';
+  el.style.top = Math.min(30 + n * 30, Math.max(0, innerHeight - 580)) + 'px';
+  $('#desktop').append(el);
+  makeDraggable(el);
+  el.addEventListener('pointerdown', () => {
+    focusWindow(el);
+    markRead(f);
+  });
+
+  $('.close', el).addEventListener('click', () => closeChat(chat));
+  $('.minimize', el).addEventListener('click', () => el.classList.toggle('minimized'));
+  const ta = $('textarea', el);
+  const form = $('.composer', el);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = ta.value;
+    ta.value = '';
+    sendText(f, text);
+    $('.emoji-panel', el).hidden = true;
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  let lastTyping = 0;
+  ta.addEventListener('input', () => {
+    if (Date.now() - lastTyping > 3000 && ta.value) {
+      lastTyping = Date.now();
+      sendPayload(f, { k: 'typing' }, { p2pOnly: true });
+    }
+  });
+  const fileInput = $('.file-input', el);
+  fileInput.addEventListener('change', () => {
+    for (const file of fileInput.files) offerFile(f, file);
+    fileInput.value = '';
+  });
+  // trascina un file dentro la finestra
+  el.addEventListener('dragover', (e) => e.preventDefault());
+  el.addEventListener('drop', (e) => {
+    e.preventDefault();
+    for (const file of e.dataTransfer.files) offerFile(f, file);
+  });
+
+  const emojiPanel = $('.emoji-panel', el);
+  for (const em of EMOJI)
+    emojiPanel.append(
+      h('button', {
+        type: 'button',
+        text: em,
+        onclick: () => {
+          const pos = ta.selectionStart ?? ta.value.length;
+          ta.value = ta.value.slice(0, pos) + em + ta.value.slice(pos);
+          ta.focus();
+          ta.selectionStart = ta.selectionEnd = pos + em.length;
+        },
+      })
+    );
+
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    const act = b.dataset.act;
+    if (act === 'nudge') sendNudge(f);
+    else if (act === 'file') fileInput.click();
+    else if (act === 'emoji') emojiPanel.hidden = !emojiPanel.hidden;
+    else if (act === 'voice') toggleRecording(chat, b);
+    else if (act === 'video' || act === 'audio') startCall(f, act === 'video');
+    else if (act === 'info') showFriendInfo(f);
+  });
+
+  updateChatHeader(f);
+  loadHistory(chat);
+  if (!background) {
+    focusWindow(el);
+    if (matchMedia('(min-width: 721px)').matches) ta.focus();
+  }
+  markRead(f);
+  return chat;
+}
+
+async function loadHistory(chat) {
+  const msgs = await S.store.history(chat.f.profile.username);
+  const box = $('.messages', chat.el);
+  // i messaggi arrivati nel frattempo sono gia' nel DB: ridisegniamo da zero
+  box.textContent = '';
+  for (const m of msgs) appendMessage(chat, m, false);
+  box.scrollTop = box.scrollHeight;
+}
+
+function closeChat(chat) {
+  if (S.call && S.call.f === chat.f) endCall(true, 'ended');
+  if (chat.rec) chat.rec.cancel();
+  for (const u of chat.urls) URL.revokeObjectURL(u);
+  chat.el.remove();
+  S.chats.delete(chat.f.profile.username);
+}
+
+function markRead(f) {
+  if (f.unread) {
+    f.unread = 0;
+    renderContacts();
+  }
+}
+
+function focusWindow(el) {
+  document.querySelectorAll('.window.focused').forEach((w) => w !== el && w.classList.remove('focused'));
+  el.classList.add('focused');
+  el.style.zIndex = ++S.z;
+}
+
+function makeDraggable(el) {
+  const bar = $('.titlebar', el);
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button') || matchMedia('(max-width: 720px)').matches) return;
+    const sx = e.clientX - el.offsetLeft;
+    const sy = e.clientY - el.offsetTop;
+    bar.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      el.style.left = Math.max(-el.offsetWidth + 80, Math.min(innerWidth - 80, ev.clientX - sx)) + 'px';
+      el.style.top = Math.max(0, Math.min(innerHeight - 40, ev.clientY - sy)) + 'px';
+    };
+    const up = () => {
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+  });
+}
+
+function shake(el) {
+  el.classList.remove('shake');
+  void el.offsetWidth;
+  el.classList.add('shake');
+  setTimeout(() => el.classList.remove('shake'), 800);
+}
+
+function updateChatHeader(f) {
+  const chat = S.chats.get(f.profile.username);
+  if (!chat) return;
+  const el = chat.el;
+  const p = f.profile;
+  $('.title', el).textContent = `${p.displayName} - Conversazione`;
+  $('.titlebar', el).dataset.status = p.status;
+  $('.peer-name', el).textContent = `${p.displayName} <${p.username}> (${STATUS_LABEL[p.status] || 'Offline'})`;
+  $('.peer-psm', el).textContent = p.psm || '';
+  const av = $('.avatar', el);
+  paintAvatar(av, p.username, p.displayName);
+  av.dataset.status = p.status;
+  const direct = f.link && f.link.isOpen;
+  const ls = $('.link-state', el);
+  ls.textContent = direct ? '🔒 diretto P2P' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda';
+  ls.className = 'link-state' + (direct ? ' p2p' : '');
+  ls.title = direct
+    ? 'Connessione diretta tra i vostri browser, cifrata end-to-end'
+    : 'I messaggi sono cifrati end-to-end e il server li conserva solo finché non vengono consegnati';
+  for (const act of ['video', 'audio', 'file']) $(`[data-act=${act}]`, el).disabled = !direct;
+}
+
+function showTyping(f) {
+  const chat = S.chats.get(f.profile.username);
+  if (!chat) return;
+  const t = $('.typing', chat.el);
+  t.textContent = `${f.profile.displayName} sta scrivendo...`;
+  t.hidden = false;
+  clearTimeout(chat.typingTimer);
+  chat.typingTimer = setTimeout(() => (t.hidden = true), 4500);
+}
+function clearTyping(f) {
+  const chat = S.chats.get(f.profile.username);
+  if (chat) $('.typing', chat.el).hidden = true;
+}
+
+// ----------------------------------------------------------------- rendering messaggi
+const TICKS = { sending: '…', sent: '✓', queued: '🕓 in coda sul server', delivered: '✓✓', failed: '⚠️ non inviato' };
+const fmtTime = (ts) => new Date(ts).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB');
+const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+function linkify(text) {
+  const frag = document.createDocumentFragment();
+  for (const part of text.split(/(https?:\/\/[^\s<>"]+)/g)) {
+    if (/^https?:\/\//.test(part)) frag.append(h('a', { href: part, target: '_blank', rel: 'noopener noreferrer', text: part }));
+    else if (part) frag.append(part);
+  }
+  return frag;
+}
+
+function buildMessage(chat, msg) {
+  const f = chat.f;
+  if (msg.type === 'system') return h('div', { class: 'msg system', dataset: { id: msg.id }, text: msg.text });
+  if (msg.type === 'call') return h('div', { class: 'msg system', dataset: { id: msg.id }, text: `${msg.text} · ${fmtTime(msg.ts)}` });
+  const out = msg.dir === 'out';
+  const name = out ? S.me?.displayName || 'Tu' : f.profile.displayName;
+  const who = h('div', { class: 'who' }, out ? 'Tu:' : `${name} dice:`, h('span', { class: 'time', text: fmtTime(msg.ts) }), out && msg.type !== 'file' ? h('span', { class: 'tick', text: TICKS[msg.status] || '' }) : null);
+  const body = h('div', { class: 'body' });
+  const wrap = h('div', { class: `msg ${out ? 'out' : 'in'} ${msg.type}`, dataset: { id: msg.id } }, who, body);
+
+  if (msg.type === 'text') body.append(linkify(msg.text));
+  else if (msg.type === 'nudge') body.textContent = out ? '〰️ Hai mandato un trillo!' : `〰️ ${f.profile.displayName} ti ha mandato un trillo!`;
+  else if (msg.type === 'voice') {
+    const url = URL.createObjectURL(msg.blob);
+    chat.urls.push(url);
+    body.append(`🎤 Messaggio vocale (${fmtDur(msg.duration || 0)})`, h('audio', { controls: true, src: url, preload: 'metadata' }));
+  } else if (msg.type === 'file') body.append(buildFileCard(chat, msg));
+  return wrap;
+}
+
+function buildFileCard(chat, msg) {
+  const f = chat.f;
+  const out = msg.dir === 'out';
+  const card = h('div', { class: 'file-card' }, h('div', { class: 'fname', text: '📎 ' + msg.name }));
+  const meta = h('div', { class: 'fmeta' });
+  card.append(meta);
+  const actions = h('div', { class: 'factions' });
+  const labels = {
+    offered: out ? 'In attesa che venga accettato...' : 'Vuoi riceverlo?',
+    sending: 'Invio in corso...',
+    receiving: 'Ricezione in corso...',
+    done: out ? 'Inviato ✓' : 'Ricevuto ✓',
+    rejected: out ? 'Rifiutato' : 'Hai rifiutato il file',
+    failed: 'Trasferimento interrotto',
+  };
+  meta.textContent = `${fmtSize(msg.size)} · ${labels[msg.status] || ''}`;
+  if (msg.status === 'sending' || msg.status === 'receiving') card.append(h('progress', { max: 1, value: S.progress.get(msg.id) || 0 }));
+  if (!out && msg.status === 'offered') {
+    actions.append(h('button', { class: 'btn small primary', type: 'button', text: 'Accetta', onclick: () => acceptFile(f, msg) }), h('button', { class: 'btn small', type: 'button', text: 'Rifiuta', onclick: () => rejectFile(f, msg) }));
+  }
+  if (msg.blob && msg.status === 'done') {
+    const url = URL.createObjectURL(msg.blob);
+    chat.urls.push(url);
+    if (/^image\/(png|jpe?g|gif|webp|avif)$/.test(msg.mime)) card.prepend(h('a', { href: url, download: msg.name }, h('img', { class: 'preview', src: url, alt: msg.name })));
+    if (/^(audio|video)\//.test(msg.mime)) card.append(h(msg.mime.startsWith('audio') ? 'audio' : 'video', { controls: true, src: url, style: 'max-width:100%' }));
+    actions.append(h('a', { class: 'btn small', href: url, download: msg.name, text: '⬇ Salva' }));
+  }
+  card.append(actions);
+  return card;
+}
+
+function appendMessage(chat, msg, scroll = true) {
+  if (!chat) return;
+  const box = $('.messages', chat.el);
+  if (box.querySelector(`[data-id="${CSS.escape(msg.id)}"]`)) return;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  box.append(buildMessage(chat, msg));
+  if (scroll && (nearBottom || msg.dir === 'out')) box.scrollTop = box.scrollHeight;
+}
+
+function refreshMessage(msg) {
+  const chat = S.chats.get(msg.peer);
+  if (!chat) return;
+  const old = $(`.messages [data-id="${CSS.escape(msg.id)}"]`, chat.el);
+  if (old) old.replaceWith(buildMessage(chat, msg));
+}
+
+function refreshProgress(msgId) {
+  const el = document.querySelector(`[data-id="${CSS.escape(msgId)}"] progress`);
+  if (el) el.value = S.progress.get(msgId) || 0;
+}
+
+// ======================================================================= messaggi vocali
+async function toggleRecording(chat, btn) {
+  if (chat.rec) return chat.rec.stop();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    return systemMessage(chat.f, 'Non riesco ad accedere al microfono.');
+  }
+  const type = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
+  const chunks = [];
+  const started = Date.now();
+  let cancelled = false;
+  const ind = $('.rec-indicator', chat.el);
+  const timeEl = $('.rec-time', chat.el);
+  ind.hidden = false;
+  btn.classList.add('recording');
+  btn.title = 'Clicca per inviare il messaggio vocale';
+  const timer = setInterval(() => {
+    const s = (Date.now() - started) / 1000;
+    timeEl.textContent = fmtDur(s);
+    if (s >= MAX_VOICE_SEC) rec.stop();
+  }, 250);
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  rec.onstop = () => {
+    clearInterval(timer);
+    stream.getTracks().forEach((t) => t.stop());
+    ind.hidden = true;
+    timeEl.textContent = '0:00';
+    btn.classList.remove('recording');
+    btn.title = 'Messaggio vocale (clic per iniziare/finire)';
+    chat.rec = null;
+    const duration = (Date.now() - started) / 1000;
+    if (!cancelled && duration > 0.5) sendVoice(chat.f, new Blob(chunks, { type: rec.mimeType || 'audio/webm' }), duration);
+  };
+  chat.rec = {
+    stop: () => rec.state !== 'inactive' && rec.stop(),
+    cancel: () => {
+      cancelled = true;
+      rec.state !== 'inactive' && rec.stop();
+    },
+  };
+  rec.start(500);
+}
+
+// ======================================================================= chiamate
+async function getMedia(video) {
+  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false });
+}
+
+async function startCall(f, video) {
+  if (S.call) return toast('Chiamata', 'Hai già una chiamata in corso');
+  if (!f.link || !f.link.isOpen) return systemMessage(f, `${f.profile.displayName} deve essere online per una chiamata.`);
+  const chat = openChat(f);
+  const call = (S.call = { f, chat, link: f.link, id: C.randomId(), video, dir: 'out', phase: 'ringing', local: null });
+  showCallArea(call, 'Avvio...');
+  try {
+    call.local = await getMedia(video);
+  } catch {
+    S.call = null;
+    hideCallArea(chat);
+    return systemMessage(f, 'Non riesco ad accedere a microfono/videocamera.');
+  }
+  if (S.call !== call) return call.local.getTracks().forEach((t) => t.stop());
+  $('.local-video', chat.el).srcObject = video ? call.local : null;
+  showCallArea(call, `Chiamata a ${f.profile.displayName}...`);
+  startRinging(call);
+  call.timeout = setTimeout(() => S.call === call && call.phase === 'ringing' && endCall(true, 'noanswer'), 45000);
+  sendPayload(f, { k: 'call', action: 'invite', callId: call.id, video }, { p2pOnly: true });
+}
+
+function onCallSignal(f, p) {
+  const call = S.call;
+  if (p.action === 'invite') {
+    if (call) return sendPayload(f, { k: 'call', action: 'busy', callId: p.callId }, { p2pOnly: true });
+    const chat = openChat(f);
+    const c = (S.call = { f, chat, link: f.link, id: p.callId, video: !!p.video, dir: 'in', phase: 'ringing', local: null });
+    showCallArea(c, `${f.profile.displayName} ti sta chiamando${p.video ? ' (video)' : ''}...`);
+    startRinging(c);
+    c.timeout = setTimeout(() => S.call === c && c.phase === 'ringing' && endCall(false, 'missed'), 50000);
+    if (document.hidden) notify(f.profile.displayName, p.video ? '📹 Videochiamata in arrivo' : '📞 Chiamata in arrivo', f);
+    return;
+  }
+  if (!call || call.f !== f || call.id !== p.callId) return;
+  if (p.action === 'accept' && call.dir === 'out' && call.phase === 'ringing') {
+    call.phase = 'active';
+    stopRinging(call);
+    clearTimeout(call.timeout);
+    call.link.addMedia(call.local);
+    activateCall(call);
+  } else if (p.action === 'reject') endCall(false, 'rejected');
+  else if (p.action === 'busy') endCall(false, 'busy');
+  else if (p.action === 'end') endCall(false, call.phase === 'ringing' && call.dir === 'in' ? 'missed' : 'ended');
+}
+
+async function acceptCall(withVideo) {
+  const call = S.call;
+  if (!call || call.dir !== 'in' || call.phase !== 'ringing') return;
+  stopRinging(call);
+  clearTimeout(call.timeout);
+  call.phase = 'connecting';
+  showCallArea(call, 'Collegamento...');
+  try {
+    call.local = await getMedia(withVideo);
+  } catch {
+    try {
+      call.local = await getMedia(false);
+    } catch {
+      sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true });
+      return endCall(false, 'rejected', 'Non riesco ad accedere al microfono.');
+    }
+  }
+  if (S.call !== call) return call.local.getTracks().forEach((t) => t.stop());
+  $('.local-video', call.chat.el).srcObject = withVideo ? call.local : null;
+  call.link.addMedia(call.local);
+  call.phase = 'active';
+  sendPayload(call.f, { k: 'call', action: 'accept', callId: call.id }, { p2pOnly: true });
+  activateCall(call);
+}
+
+function activateCall(call) {
+  call.started = Date.now();
+  const status = $('.call-status', call.chat.el);
+  call.ticker = setInterval(() => (status.textContent = `In chiamata con ${call.f.profile.displayName} · ${fmtDur((Date.now() - call.started) / 1000)}`), 1000);
+  showCallArea(call, `In chiamata con ${call.f.profile.displayName}`);
+}
+
+function onTrack(f, { stream }) {
+  const call = S.call;
+  if (!call || call.f !== f) return;
+  const v = $('.remote-video', call.chat.el);
+  if (v.srcObject !== stream) v.srcObject = stream;
+  if (stream.getVideoTracks().length) call.chat.el.querySelector('.call-area').classList.remove('audio-only');
+  v.play().catch(() => {});
+}
+
+function showCallArea(call, text) {
+  const el = call.chat.el;
+  const area = $('.call-area', el);
+  area.hidden = false;
+  area.classList.toggle('audio-only', !call.video);
+  $('.call-status', area).textContent = text;
+  const ctr = $('.call-controls', area);
+  ctr.textContent = '';
+  if (call.dir === 'in' && call.phase === 'ringing') {
+    ctr.append(
+      h('button', { type: 'button', text: call.video ? '📹 Rispondi' : '📞 Rispondi', onclick: () => acceptCall(call.video) }),
+      call.video ? h('button', { type: 'button', text: '📞 Solo audio', onclick: () => acceptCall(false) }) : null,
+      h('button', {
+        type: 'button',
+        class: 'danger',
+        text: 'Rifiuta',
+        onclick: () => {
+          sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true });
+          endCall(false, 'declined');
+        },
+      })
+    );
+  } else {
+    const mic = h('button', { type: 'button', title: 'Microfono', text: '🎙️' });
+    mic.onclick = () => {
+      const t = call.local && call.local.getAudioTracks()[0];
+      if (!t) return;
+      t.enabled = !t.enabled;
+      mic.classList.toggle('off', !t.enabled);
+    };
+    ctr.append(mic);
+    if (call.local && call.local.getVideoTracks().length) {
+      const cam = h('button', { type: 'button', title: 'Videocamera', text: '🎥' });
+      cam.onclick = () => {
+        const t = call.local.getVideoTracks()[0];
+        t.enabled = !t.enabled;
+        cam.classList.toggle('off', !t.enabled);
+      };
+      ctr.append(cam);
+    }
+    ctr.append(h('button', { type: 'button', class: 'danger', text: '⏹ Chiudi', onclick: () => endCall(true, call.phase === 'ringing' ? 'cancelled' : 'ended') }));
+  }
+}
+
+function hideCallArea(chat) {
+  const area = $('.call-area', chat.el);
+  area.hidden = true;
+  $('.remote-video', area).srcObject = null;
+  $('.local-video', area).srcObject = null;
+}
+
+function startRinging(call) {
+  sounds.play('ring');
+  call.ringer = setInterval(() => sounds.play('ring'), 2200);
+}
+function stopRinging(call) {
+  clearInterval(call.ringer);
+}
+
+async function endCall(notifyPeer, reason, extra) {
+  const call = S.call;
+  if (!call) return;
+  S.call = null;
+  stopRinging(call);
+  clearTimeout(call.timeout);
+  clearInterval(call.ticker);
+  if (notifyPeer) sendPayload(call.f, { k: 'call', action: 'end', callId: call.id }, { p2pOnly: true }).catch(() => {});
+  if (call.local) call.local.getTracks().forEach((t) => t.stop());
+  if (call.link && !call.link.closed) call.link.removeMedia();
+  if (S.chats.has(call.f.profile.username)) hideCallArea(call.chat);
+  sounds.play('hangup');
+  const kind = call.video ? 'Videochiamata' : 'Chiamata vocale';
+  const dur = call.started ? ' · ' + fmtDur((Date.now() - call.started) / 1000) : '';
+  const texts = {
+    ended: `${call.video ? '📹' : '📞'} ${kind} terminata${dur}`,
+    lost: `${call.video ? '📹' : '📞'} ${kind} interrotta: connessione persa${dur}`,
+    noanswer: `📞 ${call.f.profile.displayName} non ha risposto`,
+    rejected: `📞 ${kind} rifiutata`,
+    declined: `📞 Hai rifiutato la ${kind.toLowerCase()}`,
+    busy: `📞 ${call.f.profile.displayName} è già in un'altra chiamata`,
+    missed: `📞 ${kind} persa da ${call.f.profile.displayName}`,
+    cancelled: `📞 ${kind} annullata`,
+  };
+  const msg = { id: C.randomId(), peer: call.f.profile.username, dir: 'sys', ts: Date.now(), type: 'call', text: texts[reason] || texts.ended };
+  await S.store.addMessage(msg);
+  const chat = S.chats.get(call.f.profile.username);
+  if (chat) appendMessage(chat, msg);
+  if (extra) systemMessage(call.f, extra);
+}
+
+// ======================================================================= info amico
+function showFriendInfo(f) {
+  modal(`${f.profile.displayName}`, async (body, close) => {
+    const num = await C.safetyNumber(S.me.publicKey, f.profile.publicKey);
+    const pins = (await S.store.get('pins')) || {};
+    const pin = pins[f.profile.username];
+    const direct = f.link && f.link.isOpen;
+    body.append(
+      h('p', {}, h('b', { text: f.profile.displayName }), ` (@${f.profile.username})`),
+      h('p', { text: 'Numero di sicurezza della vostra conversazione:' }),
+      h('div', { class: 'safety', text: num }),
+      h('p', { class: 'hint', text: 'Confrontatelo di persona o al telefono: se è uguale su entrambi i dispositivi, nessuno si è messo in mezzo.' }),
+      pin && pin.verified ? h('p', { class: 'ok-text', text: '✓ Chiave verificata tramite il link d\'invito' }) : null,
+      h('p', { text: direct ? '🔒 Connessione diretta P2P attiva' : '🔒 Connessione diretta non attiva: i messaggi passano cifrati dal server' }),
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', {
+          class: 'btn',
+          text: 'Cancella cronologia',
+          onclick: async () => {
+            if (!(await confirmBox(`Cancellare la cronologia con ${f.profile.displayName} da questo dispositivo?`))) return;
+            await S.store.clearHistory(f.profile.username);
+            const c = S.chats.get(f.profile.username);
+            if (c) loadHistory(c);
+            close();
+          },
+        }),
+        h('button', {
+          class: 'btn danger',
+          text: 'Rimuovi amico',
+          onclick: async () => {
+            if (!(await confirmBox(`Rimuovere ${f.profile.displayName} dagli amici? Per tornare amici servirà un nuovo invito.`))) return;
+            wsSend({ t: 'friend-remove', username: f.profile.username });
+            close();
+          },
+        })
+      )
+    );
+  });
+}
+
+// ======================================================================= modali, toast, notifiche
+function modal(title, build, { closable = true } = {}) {
+  const m = $('#modal');
+  $('.modal-title', m).textContent = title;
+  const body = $('.modal-body', m);
+  body.textContent = '';
+  const btn = $('.modal-close', m);
+  btn.hidden = !closable;
+  let done;
+  const p = new Promise((r) => (done = r));
+  const close = () => {
+    m.hidden = true;
+    done();
+  };
+  btn.onclick = close;
+  m.onclick = (e) => closable && e.target === m && close();
+  m.hidden = false;
+  build(body, close);
+  return p;
+}
+
+function confirmBox(text) {
+  return new Promise((resolve) => {
+    let answer = false;
+    modal('Conferma', (body, close) => {
+      body.append(
+        h('p', { text }),
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { class: 'btn', text: 'Annulla', onclick: close }),
+          h('button', {
+            class: 'btn danger',
+            text: 'Conferma',
+            onclick: () => {
+              answer = true;
+              close();
+            },
+          })
+        )
+      );
+    }).then(() => resolve(answer));
+  });
+}
+
+function toast(title, text, onclick) {
+  const t = h('div', { class: 'toast' }, h('b', { text: title }), String(text).slice(0, 120));
+  t.addEventListener('click', () => {
+    t.remove();
+    onclick && onclick();
+  });
+  $('#toasts').append(t);
+  setTimeout(() => t.remove(), 6000);
+}
+
+function notify(title, body, f) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const n = new Notification(title, { body: String(body).slice(0, 120), icon: '/icon-192.png', tag: 'trillo-' + f.profile.username });
+    n.onclick = () => {
+      window.focus();
+      openChat(f);
+      n.close();
+    };
+  } catch {}
+}
