@@ -5,20 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Trillo Messenger</title>
   <meta name="theme-color" content="#1e78e0">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Trillo">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <div id="desktop">
 
     <!-- Accesso / registrazione -->
     <section id="auth" class="window auth-window" hidden>
-      <header class="titlebar"><img src="/icon.svg" alt=""> Trillo Messenger</header>
+      <header class="titlebar"><img src="icon.svg" alt=""> Trillo Messenger</header>
       <div class="auth-body">
-        <img class="auth-logo" src="/icon.svg" alt="">
+        <img class="auth-logo" src="icon.svg" alt="">
         <h1>Trillo</h1>
         <p class="tagline">Chiacchiere cifrate, da browser a browser.</p>
         <p id="invite-banner" class="banner" hidden>Hai ricevuto un invito! Accedi o registrati per accettarlo.</p>
@@ -48,7 +52,7 @@
 
     <!-- Lista contatti -->
     <section id="main" class="window main-window" hidden>
-      <header class="titlebar"><img src="/icon.svg" alt=""> Trillo Messenger <span class="spacer"></span><span id="conn-dot" class="conn-dot" title="Connessione"></span></header>
+      <header class="titlebar"><img src="icon.svg" alt=""> Trillo Messenger <span class="spacer"></span><span id="conn-dot" class="conn-dot" title="Connessione"></span></header>
       <div class="me">
         <div id="me-avatar" class="avatar big"></div>
         <div class="me-info">

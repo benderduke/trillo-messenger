@@ -5,16 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Riunione - Trillo Messenger</title>
   <meta name="theme-color" content="#1e78e0">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/meet.css">
-  <script type="module" src="/meet.js"></script>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Trillo">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="meet.css">
+  <script type="module" src="meet.js"></script>
 </head>
 <body class="meet-page">
   <!-- Ingresso -->
   <section id="prejoin" class="window prejoin-window" hidden>
-    <header class="titlebar"><img src="/icon.svg" alt=""> Riunione Trillo</header>
+    <header class="titlebar"><img src="icon.svg" alt=""> Riunione Trillo</header>
     <div class="prejoin-body">
       <div class="preview-box">
         <video id="preview" autoplay playsinline muted></video>
@@ -38,18 +43,18 @@
 
   <!-- Attesa / fine -->
   <section id="notice" class="window notice-window" hidden>
-    <header class="titlebar"><img src="/icon.svg" alt=""> Riunione Trillo</header>
+    <header class="titlebar"><img src="icon.svg" alt=""> Riunione Trillo</header>
     <div class="notice-body">
       <div class="spinner" id="notice-spin"></div>
       <p id="notice-text"></p>
-      <a class="btn" href="/" id="notice-home" hidden>Vai a Trillo Messenger</a>
+      <a class="btn" href="./" id="notice-home" hidden>Vai a Trillo Messenger</a>
     </div>
   </section>
 
   <!-- Riunione -->
   <section id="room" class="room" hidden>
     <header class="titlebar room-bar">
-      <img src="/icon.svg" alt=""> <span id="room-title">Riunione Trillo</span>
+      <img src="icon.svg" alt=""> <span id="room-title">Riunione Trillo</span>
       <span class="spacer"></span>
       <span id="room-count" class="room-count"></span>
     </header>

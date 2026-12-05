@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const webpush = require('web-push');
 
 const PORT = Number(process.env.PORT) || 8080;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'server.json');
@@ -20,7 +21,7 @@ const MAX_QUEUE_PER_USER = 500;
 const MAX_WS_PAYLOAD = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------- persistenza
-let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {} };
+let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {}, push: {} };
 function load() {
   try {
     db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
@@ -53,6 +54,53 @@ function cleanup() {
 }
 setInterval(cleanup, 3600 * 1000).unref();
 cleanup();
+
+// ---------------------------------------------------------------- notifiche push
+// Web Push (VAPID): le chiavi del server si generano al primo avvio e restano nel file dati.
+// La notifica dice solo "chi" e "che cosa" (messaggio, trillo, chiamata): il contenuto
+// resta cifrato end-to-end e lo si legge aprendo l'app.
+if (!db.vapid) {
+  db.vapid = webpush.generateVAPIDKeys();
+  save();
+}
+webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'https://github.com/benderduke/trillo-messenger', db.vapid.publicKey, db.vapid.privateKey);
+const MAX_SUBS_PER_USER = 10;
+const PUSH_KINDS = ['msg', 'nudge', 'voice', 'meet', 'call', 'video'];
+const lastPush = new Map(); // "da>a:tipo" -> ora, per non tempestare di notifiche
+
+function validSub(sub) {
+  return (
+    sub && typeof sub === 'object' && str(sub.endpoint, 1024) && /^https:\/\//.test(sub.endpoint) &&
+    sub.keys && str(sub.keys.p256dh, 200) && str(sub.keys.auth, 100)
+  );
+}
+
+// Manda la notifica solo se nessuna finestra dell'utente e' visibile in questo momento.
+function pushIfAway(to, from, kind) {
+  if (!PUSH_KINDS.includes(kind)) return false;
+  const live = online.get(to);
+  if (live && [...live.sockets].some((s) => !s.hidden)) return false;
+  const subs = db.push[to];
+  if (!subs || !subs.length) return false;
+  const k = `${from}>${to}:${kind}`;
+  const now = Date.now();
+  if (kind !== 'call' && kind !== 'video' && now - (lastPush.get(k) || 0) < 2000) return true;
+  lastPush.set(k, now);
+  const payload = JSON.stringify({ kind, from, name: db.users[from] ? db.users[from].displayName : from, ts: now });
+  const urgent = kind === 'call' || kind === 'video' || kind === 'nudge';
+  for (const sub of subs.slice()) {
+    webpush
+      .sendNotification(sub, payload, { TTL: urgent ? 60 : 24 * 3600, urgency: urgent ? 'high' : 'normal', topic: kind === 'msg' ? 'm-' + crypto.createHash('sha256').update(from).digest('hex').slice(0, 20) : undefined })
+      .catch((e) => {
+        if (e.statusCode === 404 || e.statusCode === 410) {
+          db.push[to] = (db.push[to] || []).filter((x) => x.endpoint !== sub.endpoint);
+          if (!db.push[to].length) delete db.push[to];
+          save();
+        } else console.error('Push non riuscito:', e.statusCode || '', e.body || e.message);
+      });
+  }
+  return true;
+}
 
 // ---------------------------------------------------------------- utilita'
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
@@ -99,6 +147,8 @@ function publicProfile(u) {
     publicKey: user.publicKey,
     online: !!live && live.presence.status !== 'invisible',
     status: live && live.presence.status !== 'invisible' ? live.presence.status : 'offline',
+    // app in background sul telefono: niente P2P, i messaggi passano dal server + notifica push
+    bg: !!live && live.presence.status !== 'invisible' && [...live.sockets].every((s) => s.bg),
     psm: user.psm || '',
   };
 }
@@ -155,8 +205,18 @@ function createSession(username) {
   return token;
 }
 
+// Dietro nginx (stessa macchina) l'IP vero arriva in X-Real-IP / X-Forwarded-For.
+function clientIp(req) {
+  const ip = req.socket.remoteAddress || '';
+  if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') {
+    const fwd = req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (fwd) return fwd;
+  }
+  return ip;
+}
+
 async function handleApi(req, res, url) {
-  const ip = req.socket.remoteAddress;
+  const ip = clientIp(req);
   if (req.method === 'GET' && url.pathname === '/api/prelogin') {
     // Restituisce il sale con cui il client deriva la chiave di autenticazione.
     // Per utenti inesistenti restituiamo un sale deterministico, per non rivelare chi esiste.
@@ -178,6 +238,7 @@ async function handleApi(req, res, url) {
     }
     return sendJson(res, 200, { iceServers });
   }
+  if (req.method === 'GET' && url.pathname === '/api/push-key') return sendJson(res, 200, { key: db.vapid.publicKey });
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'Metodo non consentito' });
   let body;
   try {
@@ -305,11 +366,14 @@ wss.on('connection', (ws, req) => {
   const me = session.username;
   let live = online.get(me);
   const wasOnline = !!live;
+  const wasBg = wasOnline && publicProfile(me).bg;
   if (!live) {
     live = { sockets: new Set(), presence: { status: 'online' } };
     online.set(me, live);
   }
   live.sockets.add(ws);
+  ws.hidden = false; // la pagina e' visibile?
+  ws.bg = false; // app in background sul telefono (dichiarato dal client)
   ws.isAlive = true;
   ws.on('pong', () => (ws.isAlive = true));
 
@@ -319,7 +383,7 @@ wss.on('connection', (ws, req) => {
     friends: friendsOf(me).filter((f) => db.users[f]).map(publicProfile),
   });
   flushQueue(me);
-  if (!wasOnline) broadcastPresence(me);
+  if (!wasOnline || wasBg) broadcastPresence(me);
 
   ws.on('message', (raw) => {
     let m;
@@ -336,11 +400,12 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
+    const wasBg = publicProfile(me).bg;
     live.sockets.delete(ws);
     if (!live.sockets.size) {
       online.delete(me);
       broadcastPresence(me);
-    }
+    } else if (publicProfile(me).bg !== wasBg) broadcastPresence(me);
   });
 });
 
@@ -416,6 +481,7 @@ function handle(ws, me, m) {
       save();
       sendTo(m.to, { t: 'relay-batch', items: [item] });
       send(ws, { t: 'relay-stored', id: m.id });
+      if (m.notify) pushIfAway(m.to, me, m.notify);
       break;
     }
     case 'relay-ack': {
@@ -429,6 +495,47 @@ function handle(ws, me, m) {
     case 'ping':
       send(ws, { t: 'pong' });
       break;
+    case 'visibility': {
+      const wasBg = publicProfile(me).bg;
+      ws.hidden = !!m.hidden;
+      ws.bg = !!m.bg && ws.hidden;
+      if (publicProfile(me).bg !== wasBg) broadcastPresence(me);
+      break;
+    }
+    case 'notify': {
+      // il messaggio e' andato in P2P: se l'amico non sta guardando l'app, una notifica
+      if (!areFriends(me, m.to)) return;
+      pushIfAway(m.to, me, m.kind);
+      break;
+    }
+    case 'ring': {
+      // chiamata verso un amico con l'app in background: la notifica lo fa "squillare"
+      if (!areFriends(me, m.to)) return;
+      const pushed = pushIfAway(m.to, me, m.video ? 'video' : 'call');
+      send(ws, { t: 'ring-result', reqId: m.reqId, pushed });
+      break;
+    }
+    case 'push-subscribe': {
+      if (!validSub(m.sub)) return;
+      const sub = { endpoint: m.sub.endpoint, keys: { p256dh: m.sub.keys.p256dh, auth: m.sub.keys.auth } };
+      // un endpoint appartiene a un solo utente (cambio account sullo stesso telefono)
+      for (const [u, list] of Object.entries(db.push)) {
+        db.push[u] = list.filter((x) => x.endpoint !== sub.endpoint);
+        if (!db.push[u].length) delete db.push[u];
+      }
+      const list = (db.push[me] = db.push[me] || []);
+      list.push(sub);
+      if (list.length > MAX_SUBS_PER_USER) list.splice(0, list.length - MAX_SUBS_PER_USER);
+      save();
+      break;
+    }
+    case 'push-unsubscribe': {
+      if (!db.push[me] || !str(m.endpoint, 1024)) return;
+      db.push[me] = db.push[me].filter((x) => x.endpoint !== m.endpoint);
+      if (!db.push[me].length) delete db.push[me];
+      save();
+      break;
+    }
   }
 }
 

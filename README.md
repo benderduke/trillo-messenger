@@ -24,8 +24,38 @@ Variabili d'ambiente:
 | `PORT` | `8080` | porta HTTP |
 | `DATA_FILE` | `data/server.json` | dove il server salva account, amicizie e coda offline |
 | `ICE_SERVERS` | STUN pubblico Google | JSON con server STUN/TURN, es. `[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]` |
+| `VAPID_SUBJECT` | URL del repository | contatto (`mailto:` o `https:`) inviato ai servizi push insieme alle notifiche |
 
-In produzione serve **HTTPS** (fotocamera, microfono e WebCrypto funzionano solo in contesto sicuro; `localhost` è l'eccezione). Il modo più semplice è mettere Caddy o nginx davanti al server Node.
+In produzione serve **HTTPS** (fotocamera, microfono, WebCrypto, service worker e notifiche push funzionano solo in contesto sicuro; `localhost` è l'eccezione). Il modo più semplice è mettere Caddy o nginx davanti al server Node.
+
+L'app usa solo percorsi relativi, quindi può stare anche in una sottocartella del sito. Esempio nginx per `https://example.org/trillo/` (serve la `map $http_upgrade $connection_upgrade` per il WebSocket):
+
+```nginx
+location = /trillo { return 301 /trillo/; }
+location /trillo/ {
+    proxy_pass http://127.0.0.1:8092/;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_read_timeout 3600s;
+}
+```
+
+## App sul telefono e background
+
+- **Installazione**: manifest completo (icone normali e *maskable*, `display: standalone`) e service worker. Su Android/Chrome compare il pulsante 📲 o “Installa app” nel menu; su iPhone/iPad si installa da Safari con Condividi → “Aggiungi alla schermata Home”. Il menu ⋯ spiega come fare sul dispositivo in uso.
+- **Notifiche push** (Web Push con chiavi VAPID, generate al primo avvio e salvate nel file dati): messaggi, trilli, vocali, inviti alle riunioni e chiamate avvisano anche con l'app chiusa. La notifica dice solo *chi* e *che cosa* (“ti ha scritto un messaggio”): il testo resta cifrato e si legge aprendo l'app. Il server manda la push solo se nessuna finestra dell'utente è in primo piano.
+- **Telefono in background**: se l'app resta nascosta per 15 secondi (e non c'è una chiamata o un file in corso), il telefono chiude il P2P e lo dice al server. Gli amici vedono “app in background” e mandano tutto via server, cifrato, con la notifica push; niente va perso anche se il sistema congela o chiude la pagina.
+- **Chiamate verso un telefono in background**: la chiamata fa “squillare” il telefono con una notifica urgente e aspetta fino a 45 secondi che l'amico apra l'app; appena torna in primo piano il P2P si ricrea e la chiamata suona.
+- **Wake Lock**: durante chiamate e riunioni lo schermo resta acceso (dove il browser lo permette).
+- **Ritorno in primo piano**: riconnessione immediata al server (con verifica del socket, che dopo una pausa lunga può essere morto senza saperlo) e ripristino del P2P; si azzera anche il badge sull'icona.
+
+Limiti che nessuna web app può superare:
+- **iPhone/iPad**: le push arrivano solo se Trillo è installato sulla schermata Home (iOS 16.4 o successivo) e dopo aver toccato “Attiva le notifiche”. Appena l'app va in background iOS la sospende: WebSocket e P2P si fermano subito, e una chiamata in corso si interrompe se si cambia app o si blocca lo schermo. Non esiste una schermata di chiamata in arrivo come per le app native (CallKit): arriva una notifica, toccandola si apre l'app.
+- **Android**: Chrome tiene viva la pagina in background per qualche minuto, poi la congela; le push arrivano comunque, anche a browser chiuso. Una chiamata già in corso può proseguire con l'app in background, ma non c'è una suoneria a schermo intero come per le app native: arriva una notifica con vibrazione.
+- In generale la consegna delle push dipende dal servizio del browser (Google, Apple, Mozilla) e dal risparmio energetico del telefono: di solito sono pochi secondi.
 
 ## Architettura
 
@@ -105,6 +135,12 @@ Per le riunioni (host, amico invitato dal messenger e ospite senza account):
 ```bash
 DATA_FILE=/tmp/trillo-meet.json PORT=8090 npm start &
 npm run test:meet
+```
+
+Per l'app installabile, le notifiche push e il telefono in background (avvia da solo server, un proxy su `/trillo/` e un finto servizio push):
+
+```bash
+npm run test:pwa
 ```
 
 Il test del messenger apre due browser Chrome con videocamera e microfono finti e verifica: registrazione, invito, connessione P2P, messaggi, trillo, invio file, vocale, videochiamata, coda offline e assenza di testo in chiaro sul server. Imposta `CHROME` se Chrome non è in `/usr/bin/google-chrome`.

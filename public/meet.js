@@ -6,6 +6,9 @@ import * as C from './crypto.js';
 import { LocalStore } from './db.js';
 import { PeerLink } from './peer.js';
 import { sounds } from './sounds.js';
+import { keepAwake } from './wakelock.js';
+
+const BASE = new URL('./', location.href).pathname;
 
 const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, props = {}, ...kids) => {
@@ -56,7 +59,7 @@ async function boot() {
   M.room = m[1];
   M.key = await C.deriveRoomKey(m[2]);
   M.isHost = localStorage.getItem('trillo.host.' + M.room) === '1';
-  fetch('/api/config')
+  fetch(BASE + 'api/config')
     .then((r) => r.json())
     .then((c) => c.iceServers && (M.iceServers = c.iceServers))
     .catch(() => {});
@@ -139,7 +142,7 @@ function notice(text, { home = false, spin = !home } = {}) {
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const q = 'meet=1' + (M.token ? '&token=' + encodeURIComponent(M.token) : '');
-  const ws = (M.ws = new WebSocket(`${proto}://${location.host}/ws?${q}`));
+  const ws = (M.ws = new WebSocket(`${proto}://${location.host}${BASE}ws?${q}`));
   let queue = Promise.resolve();
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
@@ -215,6 +218,7 @@ async function onServer(m) {
 }
 
 function end(text) {
+  keepAwake(false);
   if (M.ended) return;
   M.ended = true;
   try {
@@ -233,6 +237,7 @@ function end(text) {
 // ======================================================================= stanza (comune)
 function enterRoom() {
   M.joined = true;
+  keepAwake(true); // schermo acceso finche' si e' in riunione
   $('#notice').hidden = true;
   $('#room').hidden = false;
   document.title = (M.isHost ? 'La tua riunione' : 'Riunione') + ' - Trillo';
