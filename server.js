@@ -293,6 +293,11 @@ function broadcastPresence(username) {
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://localhost');
   const session = db.sessions[url.searchParams.get('token')];
+  if (url.searchParams.get('meet') === '1') {
+    // Socket dedicato alle riunioni: l'accesso e' facoltativo (ospiti senza account)
+    const ok = session && session.expires > Date.now() && db.users[session.username];
+    return meetSocket(ws, ok ? session.username : null);
+  }
   if (!session || session.expires < Date.now() || !db.users[session.username]) {
     send(ws, { t: 'auth-failed' });
     return ws.close(4001, 'auth');
@@ -423,6 +428,120 @@ function handle(ws, me, m) {
     }
     case 'ping':
       send(ws, { t: 'pong' });
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- riunioni
+// Il server fa solo da "centralino": tiene una stanza per ogni riunione aperta,
+// con la sala d'attesa, e inoltra i segnali WebRTC tra l'host e gli ospiti.
+// Tutto il resto (audio, video, chat) passa tra i browser, ospitato dall'host.
+// I segnali sono cifrati con un segreto che sta solo nel link (dopo il #).
+const rooms = new Map(); // roomId -> { host, hostUser, guests: Map(pid -> { ws, admitted }) }
+const ROOM_RE = /^[A-Za-z0-9_-]{16,32}$/;
+const MAX_KNOCKS = 32;
+
+function meetSocket(ws, username) {
+  ws.isAlive = true;
+  ws.on('pong', () => (ws.isAlive = true));
+  ws.meet = null; // { room, role: 'host'|'guest', pid }
+  send(ws, { t: 'meet-hello', user: username });
+  ws.on('message', (raw) => {
+    let m;
+    try {
+      m = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    try {
+      meetHandle(ws, username, m);
+    } catch (e) {
+      console.error('Errore riunione', e);
+    }
+  });
+  ws.on('close', () => meetLeave(ws));
+}
+
+function meetLeave(ws) {
+  const mt = ws.meet;
+  if (!mt) return;
+  ws.meet = null;
+  const room = rooms.get(mt.room);
+  if (!room) return;
+  if (mt.role === 'host') {
+    if (room.host !== ws) return;
+    for (const g of room.guests.values()) {
+      send(g.ws, { t: 'meet-ended', reason: 'host' });
+      g.ws.meet = null;
+    }
+    rooms.delete(mt.room);
+  } else if (room.guests.get(mt.pid)?.ws === ws) {
+    room.guests.delete(mt.pid);
+    send(room.host, { t: 'meet-left', pid: mt.pid });
+  }
+}
+
+function meetHandle(ws, username, m) {
+  const mt = ws.meet;
+  const room = mt && rooms.get(mt.room);
+  switch (m.t) {
+    case 'meet-open': {
+      if (!username) return send(ws, { t: 'meet-error', error: 'Per ospitare una riunione devi accedere' });
+      if (!ROOM_RE.test(m.room) || mt) return;
+      const old = rooms.get(m.room);
+      if (old && old.hostUser !== username) return send(ws, { t: 'meet-error', error: 'Riunione già ospitata da un altro utente' });
+      if (old) {
+        // l'host ha riaperto la pagina: la vecchia sessione termina
+        send(old.host, { t: 'meet-ended', reason: 'replaced' });
+        old.host.meet = null;
+        for (const g of old.guests.values()) send(g.ws, { t: 'meet-ended', reason: 'host' }), (g.ws.meet = null);
+      }
+      rooms.set(m.room, { host: ws, hostUser: username, guests: new Map() });
+      ws.meet = { room: m.room, role: 'host' };
+      send(ws, { t: 'meet-opened' });
+      break;
+    }
+    case 'meet-knock': {
+      if (mt || !ROOM_RE.test(m.room) || !str(m.data, 4096)) return;
+      const r = rooms.get(m.room);
+      if (!r) return send(ws, { t: 'meet-error', error: 'La riunione non è attiva: l\'host deve avere la pagina aperta' });
+      if (r.guests.size >= MAX_KNOCKS) return send(ws, { t: 'meet-error', error: 'Riunione piena' });
+      const pid = randomToken(9);
+      r.guests.set(pid, { ws, admitted: false });
+      ws.meet = { room: m.room, role: 'guest', pid };
+      send(ws, { t: 'meet-waiting', pid });
+      send(r.host, { t: 'meet-knock', pid, user: username, data: m.data });
+      break;
+    }
+    case 'meet-admit':
+    case 'meet-deny':
+    case 'meet-kick': {
+      if (!room || mt.role !== 'host') return;
+      const g = room.guests.get(m.pid);
+      if (!g) return;
+      if (m.t === 'meet-admit') {
+        g.admitted = true;
+        send(g.ws, { t: 'meet-admitted' });
+      } else {
+        send(g.ws, { t: 'meet-ended', reason: m.t === 'meet-deny' ? 'denied' : 'kicked' });
+        g.ws.meet = null;
+        room.guests.delete(m.pid);
+      }
+      break;
+    }
+    case 'meet-signal': {
+      if (!room || !str(m.data, 64 * 1024)) return;
+      if (mt.role === 'host') {
+        const g = room.guests.get(m.pid);
+        if (g && g.admitted) send(g.ws, { t: 'meet-signal', data: m.data });
+      } else {
+        const g = room.guests.get(mt.pid);
+        if (g && g.admitted) send(room.host, { t: 'meet-signal', pid: mt.pid, data: m.data });
+      }
+      break;
+    }
+    case 'meet-leave':
+      meetLeave(ws);
       break;
   }
 }

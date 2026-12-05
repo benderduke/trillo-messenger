@@ -111,7 +111,7 @@ async function newUser(browser, name) {
   await B2.waitForSelector('.messages >> text=Ciao Bob 🙂'); // storico locale
   await A.page.waitForSelector('.msg.out:last-child .tick >> text=✓✓', { timeout: 10000 });
   log('consegnato dopo riconnessione + storico locale presente');
-  await B2.waitForSelector('.chat-window .link-state.p2p', { timeout: 20000 });
+  await B2.waitForSelector('.chat-window .link-state.p2p', { timeout: 30000 });
   await A.page.waitForSelector('.chat-window .link-state.p2p', { timeout: 20000 });
   log('P2P ristabilito dopo riapertura');
   await A.page.screenshot({ path: OUT + '/4-chat.png' });

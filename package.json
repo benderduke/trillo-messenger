@@ -1,11 +1,12 @@
 {
   "name": "trillo-messenger",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Messenger web cifrato end-to-end, P2P via WebRTC",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test:e2e": "node tests/e2e.js"
+    "test:e2e": "node tests/e2e.js",
+    "test:meet": "node tests/meet-e2e.js"
   },
   "license": "UNLICENSED",
   "dependencies": {

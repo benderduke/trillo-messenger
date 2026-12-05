@@ -5,7 +5,9 @@ const CHUNK = 16 * 1024;
 const HIGH_WATER = 4 * 1024 * 1024;
 
 export class PeerLink extends EventTarget {
-  constructor({ polite, iceServers, sendSignal }) {
+  // passive: non fa la prima offerta, aspetta quella dell'altro lato (usato dagli
+  // ospiti delle riunioni, per evitare offerte incrociate all'avvio).
+  constructor({ polite, iceServers, sendSignal, passive = false }) {
     super();
     this.polite = polite;
     this.sendSignal = sendSignal;
@@ -24,7 +26,13 @@ export class PeerLink extends EventTarget {
     this.file.binaryType = 'arraybuffer';
     this.file.bufferedAmountLowThreshold = 1024 * 1024;
 
-    this.chat.onopen = () => this.emit('open');
+    // Se dopo un po' il canale non si e' aperto (negoziazione incastrata),
+    // avvisiamo l'app che ricomincera' da capo. Tempi diversi per i due lati.
+    this.watchdog = setTimeout(() => !this.closed && !this.isOpen && this.emit('stuck'), polite ? 20000 : 9000);
+    this.chat.onopen = () => {
+      clearTimeout(this.watchdog);
+      this.emit('open');
+    };
     this.chat.onclose = () => this.emit('close');
     this.chat.onmessage = (e) => this.emit('message', e.data);
     this.file.onmessage = (e) => {
@@ -33,6 +41,7 @@ export class PeerLink extends EventTarget {
     };
 
     pc.onnegotiationneeded = async () => {
+      if (passive && !pc.remoteDescription) return;
       try {
         this.makingOffer = true;
         await pc.setLocalDescription();
@@ -140,6 +149,7 @@ export class PeerLink extends EventTarget {
 
   close() {
     this.closed = true;
+    clearTimeout(this.watchdog);
     try {
       this.pc.close();
     } catch {}

@@ -117,3 +117,16 @@ export async function blobToB64(blob) {
 export function b64ToBlob(s, type) {
   return new Blob([b64.dec(s)], { type });
 }
+
+// Chiave di una riunione: derivata dal segreto che sta solo nel link (dopo il #),
+// quindi il server non la conosce mai.
+export async function deriveRoomKey(secret) {
+  const hk = await subtle.importKey('raw', b64.dec(secret), 'HKDF', false, ['deriveKey']);
+  return subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('trillo-meet-v1'), info: enc.encode('signal') },
+    hk,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Riunione - Trillo Messenger</title>
+  <meta name="theme-color" content="#1e78e0">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/meet.css">
+  <script type="module" src="/meet.js"></script>
+</head>
+<body class="meet-page">
+  <!-- Ingresso -->
+  <section id="prejoin" class="window prejoin-window" hidden>
+    <header class="titlebar"><img src="/icon.svg" alt=""> Riunione Trillo</header>
+    <div class="prejoin-body">
+      <div class="preview-box">
+        <video id="preview" autoplay playsinline muted></video>
+        <div id="preview-off" class="preview-off" hidden>Webcam spenta</div>
+      </div>
+      <div class="prejoin-side">
+        <h2 id="prejoin-title">Partecipa alla riunione</h2>
+        <label>Il tuo nome
+          <input id="join-name" maxlength="40" required>
+        </label>
+        <div class="toggle-row">
+          <button id="pre-mic" type="button" class="btn">🎙️ Microfono attivo</button>
+          <button id="pre-cam" type="button" class="btn">🎥 Webcam attiva</button>
+        </div>
+        <p id="prejoin-error" class="error"></p>
+        <button id="join-btn" class="btn primary" type="button">Entra</button>
+        <p class="hint">🔒 Audio, video e chat passano direttamente tra i browser. La riunione è ospitata dal browser di chi l'ha creata: il server non vede i contenuti.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Attesa / fine -->
+  <section id="notice" class="window notice-window" hidden>
+    <header class="titlebar"><img src="/icon.svg" alt=""> Riunione Trillo</header>
+    <div class="notice-body">
+      <div class="spinner" id="notice-spin"></div>
+      <p id="notice-text"></p>
+      <a class="btn" href="/" id="notice-home" hidden>Vai a Trillo Messenger</a>
+    </div>
+  </section>
+
+  <!-- Riunione -->
+  <section id="room" class="room" hidden>
+    <header class="titlebar room-bar">
+      <img src="/icon.svg" alt=""> <span id="room-title">Riunione Trillo</span>
+      <span class="spacer"></span>
+      <span id="room-count" class="room-count"></span>
+    </header>
+    <div class="room-main">
+      <div id="grid" class="grid"></div>
+      <aside class="side">
+        <div class="side-tabs">
+          <button type="button" class="tab active" data-tab="chat">💬 Chat</button>
+          <button type="button" class="tab" data-tab="people">👥 Persone <span id="lobby-badge" class="badge" hidden></span></button>
+        </div>
+        <div class="side-panel" data-panel="chat">
+          <div id="meet-messages" class="messages"></div>
+          <form id="meet-composer" class="composer">
+            <div class="composer-row">
+              <textarea rows="2" placeholder="Scrivi a tutti..." aria-label="Messaggio"></textarea>
+              <button class="btn primary send" type="submit">Invia</button>
+            </div>
+          </form>
+        </div>
+        <div class="side-panel" data-panel="people" hidden>
+          <div id="lobby" class="lobby" hidden>
+            <div class="group-title">In sala d'attesa</div>
+            <div id="lobby-list"></div>
+            <label class="auto-admit"><input type="checkbox" id="auto-admit"> Fai entrare tutti senza chiedere</label>
+          </div>
+          <div class="group-title">Nella riunione</div>
+          <div id="people-list"></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="room-controls">
+      <button type="button" id="c-mic" class="ctl" title="Microfono">🎙️<span>Microfono</span></button>
+      <button type="button" id="c-cam" class="ctl" title="Webcam">🎥<span>Webcam</span></button>
+      <button type="button" id="c-screen" class="ctl" title="Condividi schermo">🖥️<span>Schermo</span></button>
+      <button type="button" id="c-link" class="ctl" title="Copia il link della riunione">🔗<span>Invita</span></button>
+      <button type="button" id="c-side" class="ctl side-toggle" title="Chat e persone">💬<span>Chat</span></button>
+      <button type="button" id="c-leave" class="ctl danger" title="Esci">📴<span>Esci</span></button>
+    </footer>
+  </section>
+  <div id="toasts"></div>
+</body>
+</html>

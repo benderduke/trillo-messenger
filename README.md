@@ -65,7 +65,26 @@ Non conserva mai messaggi in chiaro, né la cronologia, né i file.
 - **Messaggi vocali** (fino a 2 minuti).
 - **File** di qualsiasi tipo fino a 500 MB, anche trascinandoli nella finestra, con anteprima per immagini, audio e video.
 - **Chiamate vocali e videochiamate**, con microfono/videocamera disattivabili.
+- **Riunioni e chiamate di gruppo** apribili via link, con webcam, chat e condivisione dello schermo (vedi sotto).
 - Suoni sintetizzati al volo, notifiche del sistema, installazione come app.
+
+## Riunioni via link
+
+Da “👥 Riunione” (o dal pulsante 👥 in una chat) si crea una riunione: si apre una nuova scheda che la **ospita nel tuo browser**, e gli amici scelti ricevono il link cifrato in chat. Il link si può mandare anche a chi non ha un account: entra come ospite scegliendo un nome.
+
+```
+              Ospite B
+                 │  WebRTC
+ Ospite C ── Host (browser di chi ha creato la riunione) ── Ospite D
+                 │
+            Server: solo sala d'attesa e segnali cifrati
+```
+
+- **Tutto passa dall'host**: ogni partecipante ha una connessione diretta con l'host, che inoltra a tutti audio, video e chat. Nessun server multimediale; finché la scheda dell'host è aperta, la riunione esiste.
+- **Il segreto sta nel link** (`/meet.html#stanza.segreto`): la parte dopo `#` non arriva mai al server. Da lì si ricava la chiave che cifra e autentica i segnali WebRTC, quindi il server non può infilarsi nelle connessioni. Chi non conosce il segreto viene respinto in automatico.
+- **Sala d'attesa**: l'host fa entrare (o rifiuta) chi bussa, oppure attiva “Fai entrare tutti senza chiedere”. Può anche rimuovere un partecipante. Gli utenti Trillo connessi sono indicati con il loro @nome verificato dal server; gli altri appaiono come “Ospite”.
+- **Funzioni**: griglia delle webcam, microfono/webcam on/off con stato visibile a tutti, condivisione dello schermo, chat di gruppo (non salvata: sparisce a fine riunione), elenco partecipanti.
+- **Limite**: massimo 8 persone. L'host invia a ogni partecipante i flussi di tutti gli altri, quindi la sua connessione in upload è il collo di bottiglia: per riunioni grandi servirebbe un server multimediale (SFU), che però non rispetterebbe il vincolo “tutto su un partecipante”.
 
 ## Limiti noti e prossimi passi
 - **Forward secrecy**: la chiave di ogni amicizia è statica. Il passo successivo è un Double Ratchet (stile Signal) per i messaggi.
@@ -81,4 +100,11 @@ DATA_FILE=/tmp/trillo-test.json PORT=8090 npm start &
 DATA_FILE=/tmp/trillo-test.json npm run test:e2e
 ```
 
-Il test apre due browser Chrome con videocamera e microfono finti e verifica: registrazione, invito, connessione P2P, messaggi, trillo, invio file, vocale, videochiamata, coda offline e assenza di testo in chiaro sul server. Imposta `CHROME` se Chrome non è in `/usr/bin/google-chrome`.
+Per le riunioni (host, amico invitato dal messenger e ospite senza account):
+
+```bash
+DATA_FILE=/tmp/trillo-meet.json PORT=8090 npm start &
+npm run test:meet
+```
+
+Il test del messenger apre due browser Chrome con videocamera e microfono finti e verifica: registrazione, invito, connessione P2P, messaggi, trillo, invio file, vocale, videochiamata, coda offline e assenza di testo in chiaro sul server. Imposta `CHROME` se Chrome non è in `/usr/bin/google-chrome`.

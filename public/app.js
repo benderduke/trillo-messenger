@@ -351,6 +351,7 @@ async function onServer(m) {
 // ======================================================================= profilo
 function setMe(p) {
   S.me = p;
+  localStorage.setItem('trillo.displayName.' + p.username, p.displayName);
   $('#me-name').value = p.displayName;
   $('#me-psm').value = p.psm || '';
   $('#me-status').value = p.status || 'online';
@@ -386,6 +387,7 @@ function setupMainUI() {
     wsSend({ t: 'presence', status: e.target.value });
   });
   $('#btn-add').addEventListener('click', createInvite);
+  $('#btn-meet').addEventListener('click', () => createMeeting());
   $('#search').addEventListener('input', renderContacts);
   const soundBtn = $('#btn-sound');
   const paintSound = () => (soundBtn.textContent = sounds.muted ? '🔇' : '🔊');
@@ -641,6 +643,7 @@ function ensureLink(f) {
     if (e.detail === 'failed') link.close();
     updateChatHeader(f);
   });
+  link.addEventListener('stuck', () => link.close());
   link.addEventListener('message', (e) => onWire(f, e.detail));
   link.addEventListener('chunk', (e) => onChunk(f, e.detail));
   link.addEventListener('track', (e) => onTrack(f, e.detail));
@@ -763,6 +766,13 @@ async function onIncoming(from, sealed, via) {
     case 'call':
       onCallSignal(f, p);
       break;
+    case 'meet-invite': {
+      if (!validMeetUrl(p.url)) return;
+      const msg = { id: p.id, peer: from, dir: 'in', ts: p.ts, type: 'meet', url: p.url };
+      sendPayload(f, { k: 'ack', ids: [p.id] });
+      if (await S.store.addMessage(msg)) onNewIncoming(f, msg);
+      break;
+    }
   }
 }
 
@@ -786,7 +796,8 @@ async function onNewIncoming(f, msg) {
     shake($('#main'));
     if (navigator.vibrate) navigator.vibrate([100, 50, 100, 50, 200]);
   } else sounds.play('message');
-  const preview = msg.type === 'text' ? msg.text : msg.type === 'nudge' ? 'ti ha mandato un trillo!' : msg.type === 'voice' ? '🎤 Messaggio vocale' : '📎 ' + msg.name;
+  const preview = msg.type === 'text' ? msg.text : msg.type === 'nudge' ? 'ti ha mandato un trillo!' : msg.type === 'voice' ? '🎤 Messaggio vocale' : msg.type === 'meet' ? '👥 ti invita a una riunione' : '📎 ' + msg.name;
+  if (msg.type === 'meet') sounds.play('ring');
   if (!focusedHere) {
     if (document.hidden) notify(f.profile.displayName, preview, f);
     else if (!c || !wide) toast(f.profile.displayName, preview, () => openChat(f));
@@ -1003,6 +1014,7 @@ function openChat(f, { background = false } = {}) {
     else if (act === 'voice') toggleRecording(chat, b);
     else if (act === 'video' || act === 'audio') startCall(f, act === 'video');
     else if (act === 'info') showFriendInfo(f);
+    else if (act === 'meet') createMeeting(f);
   });
 
   updateChatHeader(f);
@@ -1140,6 +1152,15 @@ function buildMessage(chat, msg) {
     chat.urls.push(url);
     body.append(`🎤 Messaggio vocale (${fmtDur(msg.duration || 0)})`, h('audio', { controls: true, src: url, preload: 'metadata' }));
   } else if (msg.type === 'file') body.append(buildFileCard(chat, msg));
+  else if (msg.type === 'meet')
+    body.append(
+      h(
+        'div',
+        { class: 'file-card' },
+        h('div', { class: 'fname', text: out ? '👥 Hai invitato a una riunione' : `👥 ${f.profile.displayName} ti invita a una riunione` }),
+        h('div', { class: 'factions' }, h('button', { class: 'btn small primary', type: 'button', text: out ? 'Riapri' : 'Partecipa', onclick: () => window.open(msg.url, '_blank') }))
+      )
+    );
   return wrap;
 }
 
@@ -1422,6 +1443,72 @@ async function endCall(notifyPeer, reason, extra) {
   if (extra) systemMessage(call.f, extra);
 }
 
+// ======================================================================= riunioni
+const validMeetUrl = (u) => typeof u === 'string' && new RegExp('^' + location.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/meet\\.html#[A-Za-z0-9_-]{16,32}\\.[A-Za-z0-9_-]{16,64}$').test(u);
+
+// La riunione e' ospitata da questo browser: si apre in una nuova scheda che
+// fa da "centrale" per audio, video e chat. Gli amici scelti ricevono il link
+// cifrato in chat; il link si puo' mandare anche a chi non usa Trillo.
+function createMeeting(preselect) {
+  const friends = [...S.friends.values()].sort((a, b) => (b.profile.online - a.profile.online) || a.profile.displayName.localeCompare(b.profile.displayName));
+  modal('Nuova riunione', (body, close) => {
+    const checks = new Map();
+    body.append(
+      h('p', { text: 'La riunione sarà ospitata dal tuo browser: tienine aperta la scheda finché dura. Fino a 8 persone, con webcam, chat e condivisione dello schermo.' }),
+      friends.length ? h('p', { text: 'Invita subito degli amici (riceveranno il link in chat):' }) : h('p', { class: 'hint', text: 'Dopo potrai mandare il link a chi vuoi.' })
+    );
+    const list = h('div', { class: 'contacts', style: 'max-height:220px' });
+    for (const f of friends) {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = f === preselect;
+      checks.set(f, cb);
+      list.append(h('label', { class: 'contact' + (f.profile.online ? '' : ' offline') }, cb, h('span', { class: 'c-name', text: f.profile.displayName + (f.profile.online ? '' : ' (offline)') })));
+    }
+    if (friends.length) body.append(list);
+    body.append(
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { class: 'btn', type: 'button', text: 'Annulla', onclick: close }),
+        h('button', {
+          class: 'btn primary',
+          type: 'button',
+          text: 'Crea riunione',
+          onclick: () => {
+            const room = C.b64.enc(C.randomBytes(16));
+            const secret = C.b64.enc(C.randomBytes(18));
+            const url = `${location.origin}/meet.html#${room}.${secret}`;
+            localStorage.setItem('trillo.host.' + room, '1');
+            window.open(url, '_blank');
+            const invited = [...checks].filter(([, cb]) => cb.checked).map(([f]) => f);
+            for (const f of invited) sendMeetInvite(f, url);
+            close();
+            modal('Riunione creata', (b) => {
+              const input = h('input', { class: 'link-box', readonly: true, value: url });
+              b.append(
+                h('p', { text: invited.length ? `Invito mandato a ${invited.map((f) => f.profile.displayName).join(', ')}.` : 'La riunione è aperta in una nuova scheda.' }),
+                h('p', { text: 'Puoi mandare questo link anche ad altre persone, pure senza account Trillo. Sarai tu a farle entrare dalla sala d\'attesa.' }),
+                input,
+                h('div', { class: 'actions' }, h('button', { class: 'btn primary', type: 'button', text: 'Copia link', onclick: (e) => navigator.clipboard.writeText(url).then(() => (e.target.textContent = 'Copiato ✓')).catch(() => input.select()) }))
+              );
+            });
+          },
+        })
+      )
+    );
+  });
+}
+
+async function sendMeetInvite(f, url) {
+  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'meet', url, status: 'sending' };
+  await S.store.addMessage(msg);
+  const c = S.chats.get(f.profile.username);
+  if (c) appendMessage(c, msg);
+  const via = await sendPayload(f, { k: 'meet-invite', id: msg.id, ts: msg.ts, url });
+  if (via === 'p2p') setStatus(msg, 'sent');
+  else if (!via) setStatus(msg, 'failed');
+}
+
 // ======================================================================= info amico
 function showFriendInfo(f) {
   modal(`${f.profile.displayName}`, async (body, close) => {
@@ -1479,7 +1566,9 @@ function modal(title, build, { closable = true } = {}) {
     done();
   };
   btn.onclick = close;
-  m.onclick = (e) => closable && e.target === m && close();
+  m.onclick = (e) => {
+    if (closable && e.target === m) close();
+  };
   m.hidden = false;
   build(body, close);
   return p;
