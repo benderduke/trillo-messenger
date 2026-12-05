@@ -1,6 +1,6 @@
 // Service worker: rende l'app installabile e apribile anche con rete instabile.
-const CACHE = 'trillo-v2';
-const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/crypto.js', '/db.js', '/peer.js', '/sounds.js', '/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/meet.html', '/meet.js', '/meet.css'];
+const CACHE = 'trillo-v3';
+const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/crypto.js', '/db.js', '/peer.js', '/sounds.js', '/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/meet.html', '/meet.js', '/meet.css', '/legal.html'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

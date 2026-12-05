@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Note legali e privacy - Trillo Messenger</title>
+  <meta name="theme-color" content="#1e78e0">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { overflow: auto; }
+    .legal { position: relative; margin: 24px auto; width: min(820px, 96vw); }
+    .legal-body { padding: 8px 28px 28px; line-height: 1.55; font-size: 15px; }
+    .legal-body h1 { color: var(--blue-5); font-size: 24px; margin: 14px 0 4px; }
+    .legal-body h2 { color: var(--blue-5); font-size: 18px; margin: 26px 0 6px; border-bottom: 1px solid #c5dbf3; padding-bottom: 4px; }
+    .legal-body table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    .legal-body th, .legal-body td { border: 1px solid #c5dbf3; padding: 6px 8px; text-align: left; vertical-align: top; }
+    .legal-body th { background: #eef6ff; }
+    .todo { background: #fff3b0; padding: 0 4px; border-radius: 3px; }
+    .note { background: #fff7cf; border: 1px solid #e7cf6a; padding: 10px 12px; border-radius: 6px; font-size: 14px; }
+    .back { display: inline-block; margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <main class="window legal">
+    <header class="titlebar"><img src="icon.svg" alt=""> Trillo Messenger · Note legali e privacy</header>
+    <div class="legal-body">
+      <h1>Note legali e informativa privacy</h1>
+      <p class="hint">Ultimo aggiornamento: 5 dicembre 2026</p>
+
+      <p class="note">Trillo è un progetto personale, gratuito e senza scopo di lucro, offerto ad amici e conoscenti. Usandolo accetti le condizioni qui sotto. Leggi soprattutto la sezione <a href="#tecnica">“Cosa può e non può vedere qualcuno”</a>.</p>
+
+      <h2 id="chi">1. Chi gestisce il servizio</h2>
+      <p>Il servizio è gestito da <b>Marco</b> <span class="todo">[cognome da completare]</span>, persona fisica, che è anche titolare del trattamento dei dati personali descritti più avanti.<br>
+      Contatto: <span class="todo">[indirizzo email da completare]</span>.</p>
+
+      <h2 id="servizio">2. Che cos'è il servizio e senza quali garanzie</h2>
+      <ul>
+        <li>Trillo è un software sperimentale messo a disposizione gratuitamente, <b>così com'è</b>, senza garanzie di funzionamento, disponibilità, continuità, sicurezza o idoneità a uno scopo particolare.</li>
+        <li>Il servizio può essere interrotto, modificato o chiuso in qualsiasi momento e senza preavviso.</li>
+        <li><b>Le conversazioni sono salvate solo sui tuoi dispositivi.</b> Se cancelli i dati del browser, disinstalli l'app, perdi o cambi dispositivo, le perdi e nessuno può recuperarle. Lo stesso vale per la password: senza di essa la tua chiave di cifratura non si può sbloccare.</li>
+        <li>Non usare Trillo per comunicazioni di emergenza, per attività professionali o per qualunque situazione in cui un malfunzionamento o una perdita di dati possa causarti un danno.</li>
+      </ul>
+
+      <h2 id="uso">3. Regole d'uso</h2>
+      <ul>
+        <li>Sei l'unico responsabile di ciò che scrivi, invii, registri o condividi tramite Trillo, e devi rispettare la legge e i diritti altrui (privacy, diritto d'autore, immagine delle persone, ecc.).</li>
+        <li>È vietato usare il servizio per attività illecite, molestie, spam o per diffondere contenuti illegali.</li>
+        <li>Il gestore <b>non può leggere i contenuti</b> delle conversazioni, perché sono cifrati end-to-end. Può però sospendere o cancellare un account che violi queste regole o metta a rischio il servizio.</li>
+        <li>Prima di registrare o condividere audio, video o lo schermo di altre persone chiedi il loro consenso.</li>
+      </ul>
+
+      <h2 id="responsabilita">4. Limitazione di responsabilità</h2>
+      <p>Nei limiti massimi consentiti dalla legge, il gestore non risponde di danni diretti o indiretti derivanti dall'uso o dall'impossibilità di usare il servizio, dalla perdita di dati, da interruzioni, da errori del software o dal comportamento di altri utenti. Restano ferme le responsabilità che per legge non possono essere escluse, come quelle per dolo o colpa grave.</p>
+
+      <h2 id="privacy">5. Informativa privacy (art. 13 GDPR)</h2>
+      <p>Trillo è progettato per sapere il meno possibile di te. Il server <b>non riceve né conserva il contenuto</b> di messaggi, vocali, file, chiamate o riunioni.</p>
+      <table>
+        <tr><th>Dati trattati dal server</th><th>Perché</th><th>Per quanto</th></tr>
+        <tr><td>Nome utente, nome visualizzato, messaggio personale, stato (online, occupato...)</td><td>Far funzionare l'account e la lista amici</td><td>Finché esiste l'account</td></tr>
+        <tr><td>Chiave pubblica e chiave privata <b>cifrata con la tua password</b> (il server non può aprirla)</td><td>Cifratura end-to-end e accesso da più dispositivi</td><td>Finché esiste l'account</td></tr>
+        <tr><td>Un'impronta derivata dalla password (non la password), ulteriormente protetta con scrypt</td><td>Verificare l'accesso</td><td>Finché esiste l'account</td></tr>
+        <tr><td>Sessioni di accesso</td><td>Restare collegato</td><td>30 giorni o fino all'uscita</td></tr>
+        <tr><td>Amicizie e inviti non ancora usati</td><td>Sapere a chi inoltrare presenza e messaggi</td><td>Amicizie: finché non le rimuovi. Inviti: massimo 7 giorni</td></tr>
+        <tr><td>Messaggi per chi è offline, <b>già cifrati</b> e illeggibili per il server, con mittente, destinatario e orario</td><td>Consegnarli quando il destinatario si ricollega</td><td>Cancellati alla consegna, al massimo dopo 14 giorni</td></tr>
+        <tr><td>Iscrizioni alle notifiche push (indirizzo fornito dal servizio push del tuo browser), solo se le attivi</td><td>Avvisarti di nuovi messaggi e chiamate</td><td>Finché non le disattivi o l'iscrizione scade</td></tr>
+        <tr><td>Indirizzo IP e orari di connessione nei log del server web</td><td>Sicurezza e risoluzione dei problemi</td><td><span class="todo">[da completare, es. 14 giorni]</span></td></tr>
+        <tr><td>Stanze delle riunioni attive (identificativo, chi è collegato)</td><td>Sala d'attesa e collegamento con l'host</td><td>Solo in memoria, finché la riunione è aperta</td></tr>
+      </table>
+      <p><b>Base giuridica</b>: esecuzione del servizio che chiedi registrandoti (art. 6.1.b GDPR) e legittimo interesse alla sicurezza del servizio (art. 6.1.f).<br>
+      <b>Sul tuo dispositivo</b> l'app salva conversazioni, file ricevuti, chiave privata e preferenze (IndexedDB e localStorage). Sono archivi tecnici necessari al funzionamento: non ci sono cookie di profilazione, pubblicità o statistiche di terze parti.<br>
+      <b>A chi vanno i dati</b>: a nessuno, salvo il fornitore che ospita il server <span class="todo">[da completare, es. server casalingo del titolare]</span> e i servizi push del tuo browser (Google, Apple o Mozilla) se attivi le notifiche, che possono trovarsi anche fuori dall'Unione europea.<br>
+      <b>I tuoi diritti</b>: puoi chiedere accesso, rettifica, cancellazione dell'account e dei dati, limitazione e portabilità, e opporti al trattamento scrivendo al contatto della sezione 1. Puoi anche presentare reclamo al <a href="https://www.garanteprivacy.it" target="_blank" rel="noopener">Garante per la protezione dei dati personali</a>.<br>
+      Le conversazioni salvate sul tuo dispositivo le puoi cancellare tu in qualsiasi momento (🛡️ in una chat → “Cancella cronologia”, oppure ⋯ → “Esci e cancella le chat da questo dispositivo”).</p>
+
+      <h2 id="tecnica">6. Cosa può e non può vedere qualcuno</h2>
+      <p>Nessun sistema è sicuro al 100%. Ecco i limiti reali di Trillo:</p>
+      <ul>
+        <li><b>Il server non legge i contenuti</b>, ma vede i <b>metadati</b>: chi è amico di chi, quando sei online, quando e a chi passano messaggi tramite server e quanto sono grandi.</li>
+        <li><b>Nelle riunioni, l'host decifra e inoltra</b> audio, video e chat di tutti: è lui il “centro” della riunione. Entra solo in riunioni di persone di cui ti fidi. Chiunque abbia il link della riunione può chiedere di entrare: condividilo solo con gli interessati.</li>
+        <li><b>Nelle connessioni dirette</b> (chat, file, chiamate) i dispositivi si scambiano gli <b>indirizzi IP</b>, quindi i tuoi amici e l'host di una riunione possono vedere il tuo.</li>
+        <li><b>Le notifiche push</b> passano dai server di Google, Apple o Mozilla, che vedono quando ricevi una notifica ma non il testo dei messaggi.</li>
+        <li><b>Verifica le persone</b>: apri solo link d'invito ricevuti da chi conosci e, per le conversazioni delicate, confrontate di persona o al telefono il “numero di sicurezza” (🛡️ nella chat). Se Trillo avvisa che la chiave di un amico è cambiata, verificate prima di continuare.</li>
+        <li><b>I tuoi dispositivi contano</b>: chi ha accesso al tuo telefono o computer sbloccato, un'estensione del browser malevola o un malware possono leggere le conversazioni salvate. Lo storico locale non è cifrato con la password.</li>
+        <li><b>Gli altri partecipanti</b> possono sempre fare screenshot, registrare o inoltrare ciò che ricevono.</li>
+        <li>Le chiavi delle amicizie non cambiano nel tempo: se la tua chiave privata venisse rubata insieme alla password, i messaggi passati intercettati potrebbero essere decifrati.</li>
+        <li>Le autorità possono chiedere al gestore i dati che possiede (vedi tabella sopra). Il gestore non ha i contenuti, quindi non può consegnarli.</li>
+      </ul>
+
+      <h2 id="modifiche">7. Modifiche</h2>
+      <p>Queste note possono cambiare; la versione in vigore è sempre questa pagina, con la data in alto.</p>
+
+      <a class="btn primary back" href="./">← Torna a Trillo</a>
+    </div>
+  </main>
+</body>
+</html>
