@@ -66,7 +66,59 @@ export class LocalStore {
     const store = this.tx('messages', 'readwrite');
     await Promise.all(msgs.map((m) => req(store.delete(m.id))));
   }
+  // Ricerca nello storico locale: il server non ha i messaggi in chiaro, quindi
+  // si cerca solo qui, sul dispositivo. Scorre tutto l'archivio (va bene anche per
+  // decine di migliaia di messaggi) e restituisce i risultati piu' recenti.
+  // kind: 'all' | 'text' | 'file' | 'link'; peer: limita a una conversazione.
+  search(query, { kind = 'all', peer = null, limit = 200 } = {}) {
+    const terms = normalize(query).split(/\s+/).filter(Boolean);
+    return new Promise((res, rej) => {
+      const out = [];
+      const src = peer ? this.tx('messages').index('peer_ts') : this.tx('messages');
+      const c = peer ? src.openCursor(IDBKeyRange.bound([peer, 0], [peer, Infinity])) : src.openCursor();
+      c.onsuccess = () => {
+        const cur = c.result;
+        if (!cur) {
+          out.sort((a, b) => b.ts - a.ts);
+          return res(out.slice(0, limit));
+        }
+        const m = cur.value;
+        if (matches(m, terms, kind)) {
+          // il contenuto dei file resta nell'archivio: nei risultati basta il resto
+          const { blob, ...light } = m;
+          out.push(light);
+        }
+        cur.continue();
+      };
+      c.onerror = () => rej(c.error);
+    });
+  }
   static async destroy(username) {
     await req(indexedDB.deleteDatabase('trillo-' + username));
   }
+}
+
+// minuscole e senza accenti: "perche" trova "perché"
+export function normalize(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+export function searchableText(m) {
+  if (m.type === 'text' || m.type === 'system' || m.type === 'call') return m.text || '';
+  if (m.type === 'file') return `${m.name || ''} ${m.mime || ''}`;
+  if (m.type === 'voice') return 'vocale messaggio vocale';
+  if (m.type === 'meet') return 'riunione ' + (m.url || '');
+  return '';
+}
+
+function matches(m, terms, kind) {
+  if (kind === 'text' && m.type !== 'text') return false;
+  if (kind === 'file' && m.type !== 'file' && m.type !== 'voice') return false;
+  if (kind === 'link' && !(m.type === 'text' && /https?:\/\//.test(m.text || ''))) return false;
+  if (!terms.length) return kind !== 'all';
+  const hay = normalize(searchableText(m) + ' ' + (m.fromName || ''));
+  return terms.every((t) => hay.includes(t));
 }

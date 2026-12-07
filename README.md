@@ -42,6 +42,7 @@ In produzione serve **HTTPS** (fotocamera, microfono e WebCrypto funzionano solo
 - Account: nome utente, nome visualizzato, messaggio personale, chiave **pubblica**, chiave privata **cifrata con la password** (il server non può aprirla).
 - Le amicizie (chi è amico di chi), per inoltrare presenza e segnali solo tra amici.
 - Inviti non ancora usati (scadono dopo 7 giorni).
+- I **gruppi**: chi ne fa parte e chi lo gestisce, più le buste con la chiave del gruppo cifrata per ciascun membro (il nome del gruppo sta solo lì dentro, cifrato).
 - La **coda offline**: blob già cifrati per chi non è connesso. Vengono cancellati appena il destinatario conferma la ricezione (o dopo 14 giorni).
 
 Non conserva mai messaggi in chiaro, né la cronologia, né i file.
@@ -64,7 +65,9 @@ Non conserva mai messaggi in chiaro, né la cronologia, né i file.
 
 ## Funzioni
 - Registrazione/accesso, stato (Online, Occupato, Torno subito, Invisibile), nome e messaggio personale modificabili.
-- Lista amici con gruppi Online/Offline, ricerca, notifiche di ingresso in linea.
+- Lista amici con sezioni Gruppi/Online/Offline, notifiche di ingresso in linea.
+- **Chat di gruppo** cifrate end-to-end e **reazioni** (👍 ❤️ 😂 😮 😢 🙏) anche nelle chat a due.
+- **Ricerca** nei messaggi e nei file di tutte le conversazioni, solo sul dispositivo.
 - Finestre di chat trascinabili e ridimensionabili (a schermo intero su telefono), emoticon testuali convertite automaticamente (`:)` → 🙂), “sta scrivendo...”, ricevute di consegna.
 - **Trillo**: fa tremare la finestra dell'amico, con suono e vibrazione sul telefono.
 - **Messaggi vocali** (fino a 2 minuti).
@@ -72,6 +75,23 @@ Non conserva mai messaggi in chiaro, né la cronologia, né i file.
 - **Chiamate vocali e videochiamate**, con microfono/videocamera disattivabili.
 - **Riunioni e chiamate di gruppo** apribili via link, con webcam, chat e condivisione dello schermo (vedi sotto).
 - Suoni sintetizzati al volo, notifiche del sistema, installazione come app.
+
+## Gruppi
+
+Da “👪 Gruppo” scegli un nome e alcuni amici. Nel gruppo ci si scrive anche tra persone che non sono amiche fra loro: messaggi, vocali, file fino a 2 MB e reazioni. Chi crea il gruppo lo gestisce (🛡️ nella finestra → Modifica: nome, chi entra, chi esce); gli altri possono uscire quando vogliono.
+
+Come sono cifrati:
+- Il gruppo ha una **chiave AES-256 casuale** per ogni “epoca”. Chi gestisce il gruppo la mette in una **busta per ogni membro**, sigillata con la chiave della loro amicizia: quindi con la chiave **ibrida P-256 + ML-KEM-768** quando è attiva, altrimenti con quella classica. Per i propri altri dispositivi usa una busta per se stesso (ECDH e ML-KEM verso la propria chiave).
+- Le buste stanno sul server (le ultime 5 epoche): ogni dispositivo dei membri le trova al collegamento, anche dopo giorni offline o su un dispositivo nuovo. Il server non può aprirle e non conosce nemmeno il **nome del gruppo**, che sta solo dentro le buste.
+- I messaggi (`g<epoca>.iv.ct`) passano cifrati dalla coda del server: una copia per membro, cancellata appena consegnata. Gruppo, epoca e mittente sono nei dati autenticati, e un messaggio viene accettato solo se il mittente è nell'elenco dei membri che chi gestisce il gruppo ha messo nella busta di quell'epoca. Se il server aggiunge qualcuno di nascosto, quello non riceve la chiave e la finestra di info lo segnala.
+- Ogni modifica dei membri o del nome genera **una chiave nuova**. Quando qualcuno esce da solo, il server smette subito di consegnargli i messaggi e chi gestisce il gruppo cambia chiave in automatico appena è online.
+- Per distribuire le chiavi tramite le amicizie, chi gestisce il gruppo deve essere amico di tutti i membri; se un'amicizia finisce, quella persona esce dai gruppi di quell'amico.
+
+Limiti: tra membri dello stesso gruppo il mittente è garantito da chiave del gruppo + server (non c'è una firma per ogni messaggio, come invece nei *sender keys* di Signal); finché chi gestisce un gruppo non torna online dopo un'uscita, si continua con la chiave precedente.
+
+## Ricerca
+
+“🔍 Messaggi” (o **Ctrl+K**, o Invio nella casella degli amici) cerca in tutte le conversazioni, gruppi compresi; 🔍 dentro una chat cerca solo lì. Trova testi, nomi dei file, vocali e link, senza badare a maiuscole e accenti (“perche” trova “perché”), con filtri per tipo e conversazione. Un clic sul risultato apre la chat sul messaggio, anche se è vecchio. La ricerca avviene **solo sul dispositivo**, nello storico IndexedDB: il server non ha nulla in chiaro da cercare, quindi ogni dispositivo trova ciò che ha ricevuto lui.
 
 ## Riunioni via link
 
@@ -103,6 +123,13 @@ Da “👥 Riunione” (o dal pulsante 👥 in una chat) si crea una riunione: s
 ```bash
 DATA_FILE=/tmp/trillo-test.json PORT=8090 npm start &
 DATA_FILE=/tmp/trillo-test.json npm run test:e2e
+```
+
+Per gruppi, reazioni e ricerca (quattro utenti, chi non è amico di chi, coda offline, cambio membri, uscita con nuova chiave, secondo dispositivo):
+
+```bash
+DATA_FILE=/tmp/trillo-group.json PORT=8090 npm start &
+DATA_FILE=/tmp/trillo-group.json npm run test:group
 ```
 
 Per le riunioni (host, amico invitato dal messenger e ospite senza account):
