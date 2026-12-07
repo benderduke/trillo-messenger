@@ -83,8 +83,11 @@ Da “👥 Riunione” (o dal pulsante 👥 in una chat) si crea una riunione: s
 - **Tutto passa dall'host**: ogni partecipante ha una connessione diretta con l'host, che inoltra a tutti audio, video e chat. Nessun server multimediale; finché la scheda dell'host è aperta, la riunione esiste.
 - **Il segreto sta nel link** (`/meet.html#stanza.segreto`): la parte dopo `#` non arriva mai al server. Da lì si ricava la chiave che cifra e autentica i segnali WebRTC, quindi il server non può infilarsi nelle connessioni. Chi non conosce il segreto viene respinto in automatico.
 - **Sala d'attesa**: l'host fa entrare (o rifiuta) chi bussa, oppure attiva “Fai entrare tutti senza chiedere”. Può anche rimuovere un partecipante. Gli utenti Trillo connessi sono indicati con il loro @nome verificato dal server; gli altri appaiono come “Ospite”.
-- **Funzioni**: griglia delle webcam, microfono/webcam on/off con stato visibile a tutti, condivisione dello schermo, chat di gruppo (non salvata: sparisce a fine riunione), elenco partecipanti.
-- **Limite**: massimo 8 persone. L'host invia a ogni partecipante i flussi di tutti gli altri, quindi la sua connessione in upload è il collo di bottiglia: per riunioni grandi servirebbe un server multimediale (SFU), che però non rispetterebbe il vincolo “tutto su un partecipante”.
+- **Funzioni**: griglia delle webcam, microfono/webcam on/off con stato visibile a tutti, chat di gruppo (non salvata: sparisce a fine riunione), elenco partecipanti, riquadro evidenziato per chi sta parlando.
+- **✋ Alzata di mano** (anche Alt+H): coda in ordine di alzata nel pannello Persone, manina sul riquadro, avviso agli altri. L'host può abbassare la mano di chiunque.
+- **🖍️ Lavagna condivisa**: colori, spessori, gomma, annulla il proprio ultimo tratto, salva in PNG; solo l'host cancella tutto. I tratti viaggiano cifrati come la chat; l'host li controlla e li manda anche a chi entra dopo.
+- **🖥️ Condivisione schermo** (anche senza webcam): lo schermo condiviso va in evidenza al centro, gli altri in una striscia. Clic su un riquadro = in evidenza, doppio clic = schermo intero.
+- **Limite: 12 persone**, scelta voluta per non avere server multimediali. Fino a 6 persone l'host inoltra tutti i video. Oltre, l'host misura chi parla e inoltra l'audio di tutti ma il video solo di 4 persone (chi condivide lo schermo e chi ha parlato per ultimo), in 320×180; gli altri appaiono con l'avatar. Il cambio avviene senza rinegoziare (`replaceTrack`), al massimo ogni 2 secondi. Il collo di bottiglia resta il computer e l'upload dell'host: con 12 persone servono circa 10-15 Mbps in upload e un PC recente.
 
 ## Limiti noti e prossimi passi
 - **Forward secrecy**: la chiave di ogni amicizia è statica. Il passo successivo è un Double Ratchet (stile Signal) per i messaggi.
@@ -106,5 +109,7 @@ Per le riunioni (host, amico invitato dal messenger e ospite senza account):
 DATA_FILE=/tmp/trillo-meet.json PORT=8090 npm start &
 npm run test:meet
 ```
+
+Riunione da 8 persone (scatta l'inoltro dei soli video di chi parla), lavagna e schermo: `npm run test:meet-big` con lo stesso server.
 
 Il test del messenger apre due browser Chrome con videocamera e microfono finti e verifica: registrazione, invito, connessione P2P, messaggi, trillo, invio file, vocale, videochiamata, coda offline e assenza di testo in chiaro sul server. Imposta `CHROME` se Chrome non è in `/usr/bin/google-chrome`.

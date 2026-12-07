@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "test:e2e": "node tests/e2e.js",
-    "test:meet": "node tests/meet-e2e.js"
+    "test:meet": "node tests/meet-e2e.js",
+    "test:meet-big": "node tests/meet-big-e2e.js"
   },
   "license": "UNLICENSED",
   "dependencies": {
