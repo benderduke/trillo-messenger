@@ -108,10 +108,59 @@ const videosPlaying = (p, n) =>
   await carol.waitForSelector('#people-list >> text=🔇', { state: 'attached', timeout: 10000 });
   log('stato microfono propagato');
 
+  // alzata di mano: carol alza, l'host la vede in coda e la abbassa
+  await carol.click('#c-hand');
+  await hostPage.waitForSelector('#hands-list >> text=Carol', { state: 'attached', timeout: 10000 });
+  await bobMeet.waitForSelector('#grid .tile.hand-up', { state: 'attached', timeout: 10000 });
+  await bobMeet.keyboard.press('Alt+KeyH');
+  await hostPage.waitForFunction(() => document.querySelectorAll('#hands-list .person').length === 2, null, { timeout: 10000 });
+  const order = await hostPage.$$eval('#hands-list .p-name', (els) => els.map((e) => e.textContent));
+  if (order[0] !== 'Carol') throw new Error('ordine mani errato: ' + order);
+  log('mani alzate in ordine:', order.join(', '));
+  await hostPage.click('#hands-list .person:first-child >> text=Abbassa');
+  await carol.waitForSelector('#c-hand:not(.hand-on)', { timeout: 10000 });
+  await bobMeet.click('#c-hand');
+  await hostPage.waitForSelector('#hands', { state: 'hidden', timeout: 10000 });
+  log('alzata di mano ok');
+
+  // lavagna: bob disegna, host e carol vedono il tratto; carol annulla il suo
+  await bobMeet.click('#c-board');
+  const box = await bobMeet.locator('#wb-canvas').boundingBox();
+  await bobMeet.mouse.move(box.x + 50, box.y + 50);
+  await bobMeet.mouse.down();
+  for (let i = 1; i <= 20; i++) await bobMeet.mouse.move(box.x + 50 + i * 15, box.y + 50 + i * 8);
+  await bobMeet.mouse.up();
+  const strokes = (p) => p.evaluate(() => (window.__board ? window.__board().strokes.size : -1));
+  await carol.waitForSelector('#board-dot:not([hidden])', { timeout: 10000 });
+  await carol.click('#c-board');
+  await carol.waitForFunction(() => window.__board && window.__board().strokes.size === 1, null, { timeout: 10000 });
+  const pts = await carol.evaluate(() => [...window.__board().strokes.values()][0].p.length);
+  const ptsBob = await bobMeet.evaluate(() => [...window.__board().strokes.values()][0].p.length);
+  if (pts !== ptsBob) throw new Error(`punti diversi: carol ${pts}, bob ${ptsBob}`);
+  const cbox = await carol.locator('#wb-canvas').boundingBox();
+  await carol.mouse.click(cbox.x + cbox.width / 2, cbox.y + cbox.height / 2);
+  await hostPage.waitForFunction(() => window.__board && window.__board().strokes.size === 2, null, { timeout: 10000 });
+  await carol.click('#wb-undo');
+  await bobMeet.waitForFunction(() => window.__board().strokes.size === 1, null, { timeout: 10000 });
+  log('lavagna sincronizzata (tratti:', await strokes(hostPage), ')');
+  await hostPage.click('#c-board');
+  await hostPage.waitForTimeout(500);
+  await hostPage.screenshot({ path: OUT + '/meet-board.png' });
+  await hostPage.click('#wb-close');
+  await carol.click('#wb-close');
+  await bobMeet.click('#wb-close');
+
+  // schermo: carol condivide e va in evidenza per gli altri
   try {
     await carol.click('#c-screen');
     await hostPage.waitForSelector('#people-list >> text=🖥️', { state: 'attached', timeout: 8000 });
-    log('condivisione schermo ok');
+    await bobMeet.waitForSelector('#focus > .tile', { timeout: 8000 });
+    log('condivisione schermo ok, in evidenza per gli altri');
+    await bobMeet.waitForTimeout(1500);
+    await bobMeet.screenshot({ path: OUT + '/meet-screen.png' });
+    await bobMeet.click('#focus > .tile');
+    await bobMeet.waitForSelector('#focus', { state: 'hidden' });
+    await carol.click('#c-screen');
   } catch (e) {
     log('condivisione schermo non testabile in headless:', e.message.split('\n')[0]);
   }

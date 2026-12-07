@@ -6,6 +6,7 @@ import * as C from './crypto.js';
 import { LocalStore } from './db.js';
 import { PeerLink } from './peer.js';
 import { sounds } from './sounds.js';
+import { Whiteboard, cleanOp, COLORS } from './whiteboard.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, props = {}, ...kids) => {
@@ -33,7 +34,13 @@ const M = {
   name: '',
   local: null, // MediaStream locale (camera/microfono)
   camTrack: null,
+  blankTrack: null, // video "vuoto" per chi non ha webcam: tiene pronto il canale per lo schermo
   screenTrack: null,
+  hand: 0, // istante in cui ho alzato la mano (0 = abbassata)
+  board: null, // lavagna condivisa
+  boardOpen: false,
+  pinned: null, // riquadro messo in evidenza a mano ('none' = nessuno)
+  shareKey: '', // chi sta condividendo lo schermo (per l'evidenza automatica)
   mic: true,
   cam: true,
   pid: null, // id assegnato dal server (ospite)
@@ -49,6 +56,7 @@ const M = {
 };
 
 boot();
+window.__board = () => M.board; // per i test
 
 async function boot() {
   const m = location.hash.match(/^#([A-Za-z0-9_-]{16,32})\.([A-Za-z0-9_-]{16,64})$/);
@@ -97,6 +105,12 @@ async function prejoin() {
     }
   }
   M.camTrack = M.local.getVideoTracks()[0] || null;
+  if (!M.camTrack) {
+    // Senza webcam serve comunque una traccia video (spenta) per poter
+    // condividere lo schermo senza rinegoziare con l'host.
+    M.blankTrack = blankVideo();
+    M.local.addTrack(M.blankTrack);
+  }
   $('#preview').srcObject = M.local;
   const paint = () => {
     const mt = M.local.getAudioTracks()[0];
@@ -120,6 +134,16 @@ async function prejoin() {
     notice(M.isHost ? 'Apertura della riunione...' : 'Collegamento...');
     connect();
   };
+}
+
+function blankVideo() {
+  const c = document.createElement('canvas');
+  c.width = 320;
+  c.height = 180;
+  c.getContext('2d').fillRect(0, 0, 320, 180);
+  const t = c.captureStream(1).getVideoTracks()[0];
+  t.enabled = false;
+  return t;
 }
 
 function applyTrackState() {
@@ -265,6 +289,10 @@ function setupControls() {
     cam.classList.toggle('off', !M.cam || !M.camTrack);
     cam.firstChild.textContent = M.cam && M.camTrack ? '🎥' : '🚫';
     $('#c-screen').classList.toggle('on', !!M.screenTrack);
+    const hand = $('#c-hand');
+    hand.classList.toggle('hand-on', !!M.hand);
+    hand.lastChild.textContent = M.hand ? 'Abbassa' : 'Alza mano';
+    $('#c-board').classList.toggle('on', M.boardOpen);
     const t = M.tiles.get('local');
     if (t) t.el.classList.toggle('novideo', !(M.screenTrack || (M.cam && M.camTrack)));
   };
@@ -283,6 +311,14 @@ function setupControls() {
     sendMyState();
   };
   $('#c-screen').onclick = toggleScreen;
+  $('#c-hand').onclick = () => setHand(!M.hand);
+  $('#c-board').onclick = () => toggleBoard();
+  addEventListener('keydown', (e) => {
+    if (e.altKey && !e.ctrlKey && e.code === 'KeyH') {
+      e.preventDefault();
+      setHand(!M.hand);
+    }
+  });
   $('#c-link').onclick = async () => {
     try {
       await navigator.clipboard.writeText(location.href);
@@ -322,14 +358,20 @@ function setupControls() {
 
 async function toggleScreen() {
   if (M.screenTrack) return stopScreen();
-  if (!M.camTrack) return toast('Per condividere lo schermo entra con la webcam (anche spenta).');
+  if (!M.camTrack && !M.blankTrack) return toast('Condivisione schermo non disponibile in questo browser.');
+  if (!navigator.mediaDevices.getDisplayMedia) return toast('Questo dispositivo non permette di condividere lo schermo.');
   let s;
   try {
-    s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { max: 15 } }, audio: false });
+    s = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 15 } }, audio: false });
   } catch {
     return;
   }
   M.screenTrack = s.getVideoTracks()[0];
+  // testo nitido invece di movimento fluido: adatto a documenti e slide
+  try {
+    M.screenTrack.contentHint = 'detail';
+  } catch {}
+  M.screenTrack.enabled = true;
   M.screenTrack.onended = stopScreen;
   await replaceMyVideo(M.screenTrack);
   const t = M.tiles.get('local');
@@ -344,7 +386,7 @@ async function stopScreen() {
   M.screenTrack.onended = null;
   M.screenTrack.stop();
   M.screenTrack = null;
-  await replaceMyVideo(M.camTrack);
+  await replaceMyVideo(M.camTrack || M.blankTrack);
   const t = M.tiles.get('local');
   t.video.srcObject = M.local;
   t.el.classList.remove('screen');
@@ -358,13 +400,170 @@ async function replaceMyVideo(track) {
 }
 
 function myState() {
-  return { mic: M.mic, cam: !!(M.screenTrack || (M.cam && M.camTrack)), screen: !!M.screenTrack };
+  return { mic: M.mic, cam: !!(M.screenTrack || (M.cam && M.camTrack)), screen: !!M.screenTrack, hand: M.hand };
 }
 function sendMyState() {
   if (M.isHost) {
     Object.assign(M.hostEntry || {}, myState());
     hostBroadcastRoster();
   } else if (M.link) M.link.send(JSON.stringify({ t: 'state', ...myState() }));
+}
+
+// ----------------------------------------------------------------- alzata di mano
+function setHand(up) {
+  if (!!M.hand === up) return;
+  M.hand = up ? Date.now() : 0;
+  M.paintControls();
+  sendMyState();
+}
+
+const isMe = (p) => p.pid === (M.isHost ? 'host' : M.pid);
+
+// Avvisa quando qualcun altro alza la mano.
+function noticeHands() {
+  const now = new Set();
+  for (const p of M.roster) {
+    if (!p.hand) continue;
+    now.add(p.pid);
+    if (M.handsSeen && !M.handsSeen.has(p.pid) && !isMe(p)) {
+      sounds.play('hand');
+      toast(`✋ ${p.name} ha alzato la mano`, () => openSide('people'));
+    }
+  }
+  M.handsSeen = now;
+}
+
+function hostLowerHand(pid) {
+  if (pid === 'host') return setHand(false);
+  const g = M.guests.get(pid);
+  if (!g) return;
+  g.hand = 0;
+  g.link.send(JSON.stringify({ t: 'lower' }));
+  hostBroadcastRoster();
+}
+
+// ----------------------------------------------------------------- lavagna
+function board() {
+  if (!M.board) {
+    M.board = new Whiteboard({ canvas: $('#wb-canvas'), me: M.isHost ? 'host' : M.pid, send: (op) => boardSend(op) });
+    M.board.onFull = () => toast('La lavagna è piena: cancellala per continuare');
+    const colors = $('#wb-colors');
+    for (const c of COLORS) {
+      colors.append(
+        h('button', {
+          type: 'button',
+          class: 'wb-color' + (c === COLORS[0] ? ' active' : ''),
+          style: 'background:' + c,
+          title: 'Colore',
+          onclick: (e) => {
+            M.board.color = c;
+            M.board.eraser = false;
+            $('#wb-eraser').classList.remove('active');
+            colors.querySelectorAll('.wb-color').forEach((b) => b.classList.toggle('active', b === e.currentTarget));
+          },
+        })
+      );
+    }
+    document.querySelectorAll('.wb-btn[data-size]').forEach((b) =>
+      b.addEventListener('click', () => {
+        M.board.size = +b.dataset.size;
+        M.board.eraser = false;
+        $('#wb-eraser').classList.remove('active');
+        document.querySelectorAll('.wb-btn[data-size]').forEach((x) => x.classList.toggle('active', x === b));
+      })
+    );
+    $('#wb-eraser').onclick = () => {
+      M.board.eraser = !M.board.eraser;
+      $('#wb-eraser').classList.toggle('active', M.board.eraser);
+    };
+    $('#wb-undo').onclick = () => M.board.undo() || toast('Non hai tratti da annullare');
+    $('#wb-clear').hidden = !M.isHost;
+    $('#wb-clear').onclick = () => confirm('Cancellare la lavagna per tutti?') && M.board.clear();
+    $('#wb-save').onclick = () => {
+      const a = h('a', { href: M.board.toPNG(), download: `lavagna-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+    };
+    $('#wb-close').onclick = () => toggleBoard(false);
+  }
+  return M.board;
+}
+
+function toggleBoard(open = !M.boardOpen) {
+  board();
+  M.boardOpen = open;
+  if (open) {
+    $('#board-dot').hidden = true;
+    if (M.pinned && M.pinned !== 'none') M.pinned = null;
+  }
+  M.paintControls();
+  updateFocus();
+}
+
+function boardSend(op) {
+  if (M.isHost) hostBoard('host', op);
+  else if (M.link) M.link.send(JSON.stringify({ t: 'wb', op }));
+}
+
+// Operazione arrivata da un altro partecipante (gia' pulita).
+function boardRemote(op, by) {
+  const fresh = board().apply(op);
+  if (fresh && !M.boardOpen) {
+    $('#board-dot').hidden = false;
+    const now = Date.now();
+    if (!M.boardToast || now - M.boardToast > 60000) {
+      M.boardToast = now;
+      const p = M.roster.find((x) => x.pid === by);
+      toast(`🖍️ ${p ? p.name : 'Qualcuno'} sta disegnando sulla lavagna`, () => toggleBoard(true));
+    }
+  }
+}
+
+// ----------------------------------------------------------------- evidenza
+// Un riquadro (o la lavagna) occupa il centro, gli altri vanno in una striscia.
+// Chi condivide lo schermo va in evidenza da solo; un clic su un riquadro lo
+// mette in evidenza o lo toglie.
+function togglePin(id) {
+  const shown = $('#focus > .tile');
+  M.boardOpen = false;
+  M.pinned = shown && shown.dataset.id === id ? 'none' : id;
+  M.paintControls();
+  updateFocus();
+}
+
+function updateFocus() {
+  if (!M.joined) return;
+  const sharers = M.roster.filter((p) => p.screen && !isMe(p) && M.tiles.has(p.streamId)).map((p) => p.streamId);
+  const old = new Set((M.shareKey || '').split(',').filter(Boolean));
+  if (sharers.some((id) => !old.has(id))) M.pinned = null; // nuova condivisione: va in evidenza
+  M.shareKey = sharers.join(',');
+  let target = null;
+  if (M.boardOpen) target = 'board';
+  else if (M.pinned && M.pinned !== 'none' && M.tiles.has(M.pinned)) target = M.pinned;
+  else if (M.pinned !== 'none') target = sharers[0] || null;
+  const focus = $('#focus');
+  const grid = $('#grid');
+  for (const el of [...focus.querySelectorAll(':scope > .tile')]) {
+    if (el.dataset.id !== target) {
+      grid.append(el);
+      $('video', el).play().catch(() => {});
+    }
+  }
+  const t = target && target !== 'board' && M.tiles.get(target);
+  if (t && t.el.parentNode !== focus) {
+    focus.prepend(t.el);
+    t.video.play().catch(() => {});
+  }
+  $('#board').hidden = target !== 'board';
+  focus.hidden = !target;
+  $('#stage').classList.toggle('has-focus', !!target);
+  layoutGrid();
+}
+
+function openSide(tab) {
+  $(`[data-tab=${tab}]`).click();
+  $('#room').classList.add('side-open');
 }
 
 // ----------------------------------------------------------------- riquadri video
@@ -374,7 +573,16 @@ function addTile(id, stream, label, local = false) {
     const video = h('video', { autoplay: true, playsinline: true });
     video.muted = local;
     const av = h('div', { class: 'avatar' });
-    const el = h('div', { class: 'tile' + (local ? ' local' : '') }, video, h('div', { class: 'avatar-big' }, av), h('div', { class: 'label' }));
+    const el = h(
+      'div',
+      { class: 'tile' + (local ? ' local' : ''), 'data-id': id, title: 'Clic: metti in evidenza · doppio clic: schermo intero' },
+      video,
+      h('div', { class: 'avatar-big' }, av),
+      h('div', { class: 'hand', text: '✋' }),
+      h('div', { class: 'label' })
+    );
+    el.addEventListener('click', () => togglePin(id));
+    el.addEventListener('dblclick', () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen && el.requestFullscreen().catch(() => {})));
     t = { el, video, av };
     M.tiles.set(id, t);
     $('#grid').append(el);
@@ -391,7 +599,10 @@ function addTile(id, stream, label, local = false) {
 function setTileLabel(t, label, state) {
   $('.label', t.el).textContent = label + (state && !state.mic ? ' 🔇' : '') + (state && state.screen ? ' 🖥️' : '');
   paintAvatar(t.av, label);
-  if (state) t.el.classList.toggle('novideo', !state.cam);
+  if (state) {
+    t.el.classList.toggle('novideo', !state.cam);
+    t.el.classList.toggle('hand-up', !!state.hand);
+  }
 }
 
 function removeTile(id) {
@@ -399,11 +610,13 @@ function removeTile(id) {
   if (!t) return;
   t.el.remove();
   M.tiles.delete(id);
+  if (M.pinned === id) M.pinned = null;
+  updateFocus();
   layoutGrid();
 }
 
 function layoutGrid() {
-  const n = M.tiles.size;
+  const n = $('#grid').children.length;
   const wide = innerWidth > 820;
   const cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
   $('#grid').style.setProperty('--cols', wide ? cols : Math.min(cols, 2));
@@ -465,11 +678,29 @@ function renderSide() {
         { class: 'person' },
         av,
         h('div', { class: 'p-name' }, (p.name || '?') + (mine ? ' (tu)' : ''), h('div', { class: 'p-sub', text: (p.host ? 'Host' : '') + (p.user ? (p.host ? ' · ' : '') + '@' + p.user : p.host ? '' : 'Ospite') })),
-        h('span', { class: 'icons', text: (p.mic ? '' : '🔇') + (p.cam ? '' : ' 🚫') + (p.screen ? ' 🖥️' : '') }),
+        h('span', { class: 'icons', text: (p.hand ? '✋ ' : '') + (p.mic ? '' : '🔇') + (p.cam ? '' : ' 🚫') + (p.screen ? ' 🖥️' : '') }),
         M.isHost && !p.host ? h('button', { class: 'btn small', type: 'button', text: 'Rimuovi', onclick: () => hostKick(p.pid) }) : null
       )
     );
   }
+  const hands = M.roster.filter((p) => p.hand).sort((a, b) => a.hand - b.hand);
+  $('#hands').hidden = !hands.length;
+  const hl = $('#hands-list');
+  hl.textContent = '';
+  hands.forEach((p, i) => {
+    const mine = isMe(p);
+    hl.append(
+      h(
+        'div',
+        { class: 'person' },
+        h('span', { class: 'order', text: String(i + 1) }),
+        h('div', { class: 'p-name', text: (p.name || '?') + (mine ? ' (tu)' : '') }),
+        mine || M.isHost ? h('button', { class: 'btn small', type: 'button', text: 'Abbassa', onclick: () => (mine ? setHand(false) : hostLowerHand(p.pid)) }) : null
+      )
+    );
+  });
+  $('#c-hand').title = (hands.length ? `Mani alzate: ${hands.length}. ` : '') + 'Alza la mano (Alt+H)';
+  noticeHands();
   $('#room-count').textContent = `${M.roster.length} ${M.roster.length === 1 ? 'partecipante' : 'partecipanti'}`;
   if (M.isHost) {
     const lobby = $('#lobby-list');
@@ -506,6 +737,7 @@ function renderSide() {
     for (const id of [...M.tiles.keys()]) if (id !== 'local' && !live.has(id)) removeTile(id);
     for (const id of [...M.remoteStreams.keys()]) if (!live.has(id)) M.remoteStreams.delete(id);
   }
+  updateFocus();
 }
 
 // ======================================================================= host
@@ -538,7 +770,7 @@ function hostAdmit(pid) {
     iceServers: M.iceServers,
     sendSignal: async (payload) => wsSend({ t: 'meet-signal', pid, data: await C.seal(M.key, payload, `meet:${M.room}:h>${pid}`) }),
   });
-  const g = { pid, name: k.name, user: k.user, link, stream: null, streamId: null, ready: false, mic: true, cam: true, screen: false, forwards: new Map(), fwdIds: new Map() };
+  const g = { pid, name: k.name, user: k.user, link, stream: null, streamId: null, ready: false, mic: true, cam: true, screen: false, hand: 0, forwards: new Map(), fwdIds: new Map() };
   M.guests.set(pid, g);
   // l'host manda subito il proprio audio/video
   link.addMedia(M.local);
@@ -577,8 +809,10 @@ function hostOnGuestMessage(g, raw) {
       if (g.ready) return;
       g.ready = true;
       g.streamId = String(m.streamId || '').slice(0, 64);
-      Object.assign(g, pickState(m));
+      Object.assign(g, guestState(g, m));
       g.link.send(JSON.stringify({ t: 'welcome', pid: g.pid }));
+      // la lavagna com'e' adesso
+      if (M.board) for (const strokes of M.board.snapshot()) g.link.send(JSON.stringify({ t: 'wb-sync', strokes }));
       // inoltra al nuovo arrivato i flussi di chi e' gia' dentro
       for (const o of M.guests.values()) if (o !== g && o.stream) for (const tr of o.stream.getTracks()) forward(o, g, tr);
       // e il nuovo arrivato a chi e' gia' dentro
@@ -591,17 +825,38 @@ function hostOnGuestMessage(g, raw) {
       if (typeof m.text === 'string' && m.text.trim()) hostChat(g.pid, m.text.trim().slice(0, 4000));
       break;
     case 'state':
-      Object.assign(g, pickState(m));
+      Object.assign(g, guestState(g, m));
       hostBroadcastRoster();
       break;
+    case 'wb': {
+      const op = cleanOp(m.op);
+      if (op) hostBoard(g.pid, op);
+      break;
+    }
     case 'bye':
       hostRemoveGuest(g.pid, 'left');
       break;
   }
 }
 
+// L'ora della mano alzata la decide l'host (orologio unico per l'ordine).
+function guestState(g, m) {
+  const st = pickState(m);
+  st.hand = st.hand ? g.hand || Date.now() : 0;
+  return st;
+}
+
+// Lavagna: l'host controlla chi puo' fare cosa, applica e rimanda agli altri.
+function hostBoard(pid, op) {
+  if (op.k === 'x' && pid !== 'host') return;
+  if (op.k !== 'x' && pid !== 'host' && !op.id.startsWith(pid + ':')) return;
+  if (pid !== 'host') boardRemote(op, pid); // i tratti dell'host sono gia' sulla sua lavagna
+  const msg = JSON.stringify({ t: 'wb', op, by: pid });
+  for (const o of M.guests.values()) if (o.ready && o.pid !== pid) o.link.send(msg);
+}
+
 function pickState(m) {
-  return { mic: !!m.mic, cam: !!m.cam, screen: !!m.screen };
+  return { mic: !!m.mic, cam: !!m.cam, screen: !!m.screen, hand: m.hand ? 1 : 0 };
 }
 
 function hostOnGuestTrack(g, { track, stream }) {
@@ -649,7 +904,7 @@ function hostRemoveGuest(pid, why) {
 function hostRoster() {
   M.hostEntry = M.hostEntry || { pid: 'host', host: true };
   Object.assign(M.hostEntry, { name: M.name, user: M.user, streamId: M.local.id, ...myState() });
-  return [M.hostEntry, ...[...M.guests.values()].filter((g) => g.ready).map((g) => ({ pid: g.pid, name: g.name, user: g.user, streamId: g.streamId, mic: g.mic, cam: g.cam, screen: g.screen }))];
+  return [M.hostEntry, ...[...M.guests.values()].filter((g) => g.ready).map((g) => ({ pid: g.pid, name: g.name, user: g.user, streamId: g.streamId, mic: g.mic, cam: g.cam, screen: g.screen, hand: g.hand }))];
 }
 
 function hostBroadcastRoster() {
@@ -749,6 +1004,23 @@ function guestOnMessage(raw) {
       break;
     case 'kicked':
       end('Sei stato rimosso dalla riunione.');
+      break;
+    case 'lower':
+      if (M.hand) {
+        setHand(false);
+        toast('L\'host ha abbassato la tua mano');
+      }
+      break;
+    case 'wb': {
+      const op = cleanOp(m.op);
+      if (op) boardRemote(op, String(m.by || ''));
+      break;
+    }
+    case 'wb-sync':
+      if (Array.isArray(m.strokes)) {
+        board().load(m.strokes.slice(0, 500));
+        if (board().strokes.size && !M.boardOpen) $('#board-dot').hidden = false;
+      }
       break;
   }
 }

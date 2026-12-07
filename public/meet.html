@@ -54,7 +54,28 @@
       <span id="room-count" class="room-count"></span>
     </header>
     <div class="room-main">
-      <div id="grid" class="grid"></div>
+      <div id="stage" class="stage">
+        <div id="focus" class="focus" hidden>
+          <div id="board" class="board" hidden>
+            <div class="board-tools">
+              <div class="wb-colors" id="wb-colors"></div>
+              <span class="wb-sep"></span>
+              <button type="button" class="wb-btn" data-size="3" title="Tratto sottile">●</button>
+              <button type="button" class="wb-btn active" data-size="6" title="Tratto medio">⬤</button>
+              <button type="button" class="wb-btn big" data-size="14" title="Tratto spesso">⬤</button>
+              <span class="wb-sep"></span>
+              <button type="button" class="wb-btn" id="wb-eraser" title="Gomma">🧽</button>
+              <button type="button" class="wb-btn" id="wb-undo" title="Annulla il mio ultimo tratto">↩️</button>
+              <button type="button" class="wb-btn" id="wb-clear" title="Cancella tutta la lavagna (solo host)" hidden>🗑️</button>
+              <button type="button" class="wb-btn" id="wb-save" title="Salva come immagine">💾</button>
+              <span class="spacer"></span>
+              <button type="button" class="wb-btn" id="wb-close" title="Chiudi la lavagna (resta disponibile)">✖</button>
+            </div>
+            <div class="board-area"><canvas id="wb-canvas" width="1600" height="900"></canvas></div>
+          </div>
+        </div>
+        <div id="grid" class="grid"></div>
+      </div>
       <aside class="side">
         <div class="side-tabs">
           <button type="button" class="tab active" data-tab="chat">💬 Chat</button>
@@ -75,6 +96,10 @@
             <div id="lobby-list"></div>
             <label class="auto-admit"><input type="checkbox" id="auto-admit"> Fai entrare tutti senza chiedere</label>
           </div>
+          <div id="hands" class="hands" hidden>
+            <div class="group-title">✋ Mani alzate</div>
+            <div id="hands-list"></div>
+          </div>
           <div class="group-title">Nella riunione</div>
           <div id="people-list"></div>
         </div>
@@ -84,6 +109,8 @@
       <button type="button" id="c-mic" class="ctl" title="Microfono">🎙️<span>Microfono</span></button>
       <button type="button" id="c-cam" class="ctl" title="Webcam">🎥<span>Webcam</span></button>
       <button type="button" id="c-screen" class="ctl" title="Condividi schermo">🖥️<span>Schermo</span></button>
+      <button type="button" id="c-hand" class="ctl" title="Alza la mano (Alt+H)">✋<span>Alza mano</span></button>
+      <button type="button" id="c-board" class="ctl" title="Lavagna condivisa">🖍️<span>Lavagna</span><i id="board-dot" class="ctl-dot" hidden></i></button>
       <button type="button" id="c-link" class="ctl" title="Copia il link della riunione">🔗<span>Invita</span></button>
       <button type="button" id="c-side" class="ctl side-toggle" title="Chat e persone">💬<span>Chat</span></button>
       <button type="button" id="c-leave" class="ctl danger" title="Esci">📴<span>Esci</span></button>
