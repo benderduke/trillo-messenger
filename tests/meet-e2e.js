@@ -51,7 +51,7 @@ const videosPlaying = (p, n) =>
   watch(hostPage, 'host');
   const url = await A.page.inputValue('.link-box');
   log('riunione', url);
-  await hostPage.waitForSelector('#join-btn >> text=Avvia riunione');
+  await hostPage.waitForSelector('#join-btn:not([disabled]) >> text=Avvia riunione');
   await hostPage.click('#join-btn');
   await hostPage.waitForSelector('#room:not([hidden])');
   log('host dentro');
@@ -79,6 +79,7 @@ const videosPlaying = (p, n) =>
   watch(carol, 'carol');
   await hostPage.check('#auto-admit');
   await carol.goto(url);
+  await carol.waitForSelector('#join-btn:not([disabled])');
   await carol.fill('#join-name', 'Carol');
   await carol.click('#join-btn');
   await carol.waitForSelector('#room:not([hidden])', { timeout: 30000 });
@@ -183,6 +184,7 @@ const videosPlaying = (p, n) =>
   const bad = url.replace(/\.[^.]+$/, '.' + 'x'.repeat(24));
   const evil = await ctxC.newPage();
   await evil.goto(bad);
+  await evil.waitForSelector('#join-btn:not([disabled])');
   await evil.fill('#join-name', 'Intruso');
   await evil.click('#join-btn');
   await evil.waitForSelector('text=L\'host non ti ha fatto entrare.', { timeout: 10000 });

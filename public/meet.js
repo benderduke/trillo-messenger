@@ -21,7 +21,14 @@ const h = (tag, props = {}, ...kids) => {
   return el;
 };
 
-const MAX_PARTICIPANTS = 8; // host compreso: oltre, la banda in upload dell'host non basta
+// Tutto passa dal browser dell'host, che rimanda a ogni ospite i flussi degli
+// altri. Fino a ALL_VIDEO persone inoltra tutti i video; oltre, solo quelli di
+// chi ha parlato per ultimo (VIDEO_SLOTS, in qualita' ridotta) e l'audio di
+// tutti: cosi' la banda e la CPU dell'host reggono fino a MAX_PARTICIPANTS.
+const MAX_PARTICIPANTS = 12; // host compreso
+const ALL_VIDEO = 6;
+const VIDEO_SLOTS = 4;
+const SPEAK_LEVEL = 0.04; // livello audio (0..1) oltre il quale qualcuno "sta parlando"
 const VIDEO = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { max: 24 } };
 
 const M = {
@@ -48,6 +55,9 @@ const M = {
   guests: new Map(), // host: pid -> ospite
   knocks: new Map(), // host: sala d'attesa
   roster: [],
+  fw: new Set(), // host: ospiti il cui video viene inoltrato agli altri
+  fwAt: 0,
+  speaker: null,
   tiles: new Map(), // streamId -> tile
   remoteStreams: new Map(), // ospite: streamId -> MediaStream ricevuto
   joined: false,
@@ -57,6 +67,7 @@ const M = {
 
 boot();
 window.__board = () => M.board; // per i test
+window.__roster = () => M.roster;
 
 async function boot() {
   const m = location.hash.match(/^#([A-Za-z0-9_-]{16,32})\.([A-Za-z0-9_-]{16,64})$/);
@@ -91,6 +102,7 @@ async function prejoin() {
   $('#prejoin').hidden = false;
   $('#prejoin-title').textContent = M.isHost ? 'Avvia la tua riunione' : 'Partecipa alla riunione';
   $('#join-btn').textContent = M.isHost ? 'Avvia riunione' : 'Chiedi di entrare';
+  $('#join-btn').disabled = true; // finche' microfono e webcam non sono pronti
   const nameInput = $('#join-name');
   nameInput.value = M.name || localStorage.getItem('trillo.guestName') || '';
   try {
@@ -125,6 +137,7 @@ async function prejoin() {
   $('#pre-cam').onclick = () => ((M.cam = !M.cam), paint());
   paint();
   nameInput.addEventListener('keydown', (e) => e.key === 'Enter' && $('#join-btn').click());
+  $('#join-btn').disabled = false;
   $('#join-btn').onclick = () => {
     const name = nameInput.value.trim();
     if (!name) return ($('#prejoin-error').textContent = 'Scrivi il tuo nome.');
@@ -276,6 +289,7 @@ function enterRoom() {
       }
     });
     systemLine('Riunione avviata. Usa “Invita” per copiare il link da mandare agli altri.');
+    setInterval(hostTick, 700);
     hostBroadcastRoster();
   }
 }
@@ -600,7 +614,7 @@ function setTileLabel(t, label, state) {
   $('.label', t.el).textContent = label + (state && !state.mic ? ' 🔇' : '') + (state && state.screen ? ' 🖥️' : '');
   paintAvatar(t.av, label);
   if (state) {
-    t.el.classList.toggle('novideo', !state.cam);
+    t.el.classList.toggle('novideo', !state.cam || state.fw === false);
     t.el.classList.toggle('hand-up', !!state.hand);
   }
 }
@@ -725,7 +739,7 @@ function renderSide() {
   for (const p of M.roster) {
     const id = p.pid === (M.isHost ? 'host' : M.pid) ? 'local' : p.streamId;
     const t = id && M.tiles.get(id);
-    if (t) setTileLabel(t, id === 'local' ? p.name + ' (tu)' : p.name, p);
+    if (t) setTileLabel(t, id === 'local' ? p.name + ' (tu)' : p.name, id === 'local' ? { ...p, fw: true } : p);
   }
   if (!M.isHost && M.roster.length) {
     // riquadri per chi e' arrivato, via quelli di chi e' uscito
@@ -808,8 +822,10 @@ function hostOnGuestMessage(g, raw) {
     case 'hello':
       if (g.ready) return;
       g.ready = true;
+      g.joined = Date.now();
       g.streamId = String(m.streamId || '').slice(0, 64);
       Object.assign(g, guestState(g, m));
+      selectVideos(true);
       g.link.send(JSON.stringify({ t: 'welcome', pid: g.pid }));
       // la lavagna com'e' adesso
       if (M.board) for (const strokes of M.board.snapshot()) g.link.send(JSON.stringify({ t: 'wb-sync', strokes }));
@@ -868,6 +884,136 @@ function hostOnGuestTrack(g, { track, stream }) {
   for (const o of M.guests.values()) if (o !== g && o.ready) forward(g, o, track);
 }
 
+// ----------------------------------------------------------------- chi parla
+// L'host misura il volume di tutti (lo riceve gia'), indica a tutti chi sta
+// parlando e sceglie quali video inoltrare quando la riunione e' grande.
+// (getSynchronizationSources() mandava in crash Chrome con molti ospiti:
+// si usano le statistiche della connessione.)
+async function audioLevel(g) {
+  const r = g.link.pc.getReceivers().find((x) => x.track && x.track.kind === 'audio');
+  if (!r) return 0;
+  try {
+    for (const st of (await r.getStats()).values()) if (st.type === 'inbound-rtp' && st.kind === 'audio') return st.audioLevel || 0;
+  } catch {}
+  return 0;
+}
+
+async function hostTick() {
+  if (M.ended || M.ticking) return;
+  M.ticking = true;
+  try {
+    await hostTickInner();
+  } finally {
+    M.ticking = false;
+  }
+}
+
+async function hostTickInner() {
+  const now = Date.now();
+  let dominant = null;
+  let best = SPEAK_LEVEL;
+  const ready = [...M.guests.values()].filter((g) => g.ready && g.mic && !g.link.closed);
+  const levels = await Promise.all(ready.map(audioLevel));
+  for (const [i, g] of ready.entries()) {
+    const lvl = levels[i];
+    if (lvl > SPEAK_LEVEL) {
+      g.lastSpoke = now;
+      if (lvl > best) (best = lvl), (dominant = g.pid);
+    }
+  }
+  const mine = M.mic ? hostLevel() : 0;
+  if (mine > best) dominant = 'host';
+  if (dominant && dominant !== M.speaker) {
+    M.speaker = dominant;
+    const msg = JSON.stringify({ t: 'speaker', pid: dominant });
+    for (const g of M.guests.values()) if (g.ready) g.link.send(msg);
+    markSpeaker(dominant);
+  }
+  selectVideos(false);
+}
+
+// Volume del microfono dell'host (0..1)
+function hostLevel() {
+  const tr = M.local && M.local.getAudioTracks()[0];
+  if (!tr) return 0;
+  if (!M.meter) {
+    try {
+      const ac = new AudioContext();
+      const an = ac.createAnalyser();
+      an.fftSize = 512;
+      ac.createMediaStreamSource(new MediaStream([tr])).connect(an);
+      M.meter = { an, buf: new Float32Array(an.fftSize) };
+    } catch {
+      return 0;
+    }
+  }
+  M.meter.an.getFloatTimeDomainData(M.meter.buf);
+  let sum = 0;
+  for (const v of M.meter.buf) sum += v * v;
+  return Math.min(1, Math.sqrt(sum / M.meter.buf.length) * 4);
+}
+
+function markSpeaker(pid) {
+  for (const t of M.tiles.values()) t.el.classList.remove('speaking');
+  const p = M.roster.find((x) => x.pid === pid);
+  const t = p && M.tiles.get(isMe(p) ? 'local' : M.isHost ? hostTileId(p) : p.streamId);
+  if (t) t.el.classList.add('speaking');
+}
+function hostTileId(p) {
+  const g = M.guests.get(p.pid);
+  return g && g.stream ? g.stream.id : p.streamId;
+}
+
+// Quali video inoltrare: tutti se si e' in pochi, altrimenti chi condivide lo
+// schermo e chi ha parlato per ultimo. Cambia al massimo ogni 2 secondi.
+function selectVideos(force) {
+  const ready = [...M.guests.values()].filter((g) => g.ready);
+  let sel;
+  if (ready.length + 1 <= ALL_VIDEO) sel = ready.map((g) => g.pid);
+  else
+    sel = ready
+      .filter((g) => g.cam)
+      .sort((a, b) => b.screen - a.screen || (b.lastSpoke || 0) - (a.lastSpoke || 0) || a.joined - b.joined)
+      .slice(0, VIDEO_SLOTS)
+      .map((g) => g.pid);
+  const changed = sel.length !== M.fw.size || sel.some((pid) => !M.fw.has(pid));
+  if (changed && (force || Date.now() - M.fwAt > 2000)) {
+    M.fw = new Set(sel);
+    M.fwAt = Date.now();
+    if (!force) hostBroadcastRoster();
+  }
+  applyForwarding(ready.length + 1 > ALL_VIDEO);
+}
+
+// Per ogni video inoltrato: acceso o spento (replaceTrack, senza rinegoziare)
+// e qualita'. Ogni modifica a un sender si fa una alla volta e solo se cambia
+// qualcosa: chiamate sovrapposte a setParameters possono bloccare Chrome.
+function applyForwarding(reduced) {
+  for (const src of M.guests.values()) {
+    const on = M.fw.has(src.pid);
+    const small = reduced && !src.screen;
+    const key = on ? (small ? 's' : src.screen ? 'S' : 'n') : 'off';
+    for (const senders of src.forwards.values()) {
+      for (const s of senders) {
+        if (!s.srcTrack || s.srcTrack.kind !== 'video' || s.fwKey === key) continue;
+        s.fwKey = key;
+        s.fwOp = (s.fwOp || Promise.resolve()).then(async () => {
+          if (s.fwKey !== key) return; // superato da una richiesta piu' recente
+          const want = on ? s.srcTrack : null;
+          if (s.track !== want) await s.replaceTrack(want);
+          if (!want) return;
+          const prm = s.getParameters();
+          const e = prm.encodings && prm.encodings[0];
+          if (!e) return (s.fwKey = null); // non ancora negoziato: si riprova
+          e.scaleResolutionDownBy = small ? 2 : 1;
+          e.maxBitrate = small ? 150000 : src.screen ? 1200000 : 600000;
+          await s.setParameters(prm);
+        }).catch(() => (s.fwKey = null));
+      }
+    }
+  }
+}
+
 // L'host rimanda la traccia di "src" a "dst": e' cosi' che la riunione resta
 // tutta nel suo browser, senza server multimediali.
 function forward(src, dst, track) {
@@ -877,6 +1023,7 @@ function forward(src, dst, track) {
   if (ids.has(track.id)) return;
   ids.add(track.id);
   const sender = dst.link.pc.addTrack(track, src.stream);
+  sender.srcTrack = track;
   if (!src.forwards.has(dst.pid)) src.forwards.set(dst.pid, []);
   src.forwards.get(dst.pid).push(sender);
 }
@@ -904,7 +1051,7 @@ function hostRemoveGuest(pid, why) {
 function hostRoster() {
   M.hostEntry = M.hostEntry || { pid: 'host', host: true };
   Object.assign(M.hostEntry, { name: M.name, user: M.user, streamId: M.local.id, ...myState() });
-  return [M.hostEntry, ...[...M.guests.values()].filter((g) => g.ready).map((g) => ({ pid: g.pid, name: g.name, user: g.user, streamId: g.streamId, mic: g.mic, cam: g.cam, screen: g.screen, hand: g.hand }))];
+  return [M.hostEntry, ...[...M.guests.values()].filter((g) => g.ready).map((g) => ({ pid: g.pid, name: g.name, user: g.user, streamId: g.streamId, mic: g.mic, cam: g.cam, screen: g.screen, hand: g.hand, fw: M.fw.has(g.pid) }))];
 }
 
 function hostBroadcastRoster() {
@@ -1004,6 +1151,9 @@ function guestOnMessage(raw) {
       break;
     case 'kicked':
       end('Sei stato rimosso dalla riunione.');
+      break;
+    case 'speaker':
+      markSpeaker(String(m.pid || ''));
       break;
     case 'lower':
       if (M.hand) {

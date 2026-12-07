@@ -132,11 +132,25 @@ export class Whiteboard {
     return fresh;
   }
 
-  // Tutti i tratti, per chi entra dopo (a blocchi).
-  snapshot(chunk = 150) {
-    const all = [...this.strokes.values()].map((s) => ({ id: s.id, c: s.c, w: s.w, e: s.e, p: s.p }));
+  // Tutti i tratti, per chi entra dopo: a blocchi di dimensione limitata
+  // (i tratti lunghi si spezzano in piu' pezzi con lo stesso id).
+  snapshot(maxCoords = 16000) {
     const out = [];
-    for (let i = 0; i < all.length; i += chunk) out.push(all.slice(i, i + chunk));
+    let cur = [];
+    let n = 0;
+    for (const s of this.strokes.values()) {
+      for (let i = 0; i < s.p.length; i += MAX_SEGMENT) {
+        const p = s.p.slice(i, i + MAX_SEGMENT);
+        if (n + p.length > maxCoords && cur.length) {
+          out.push(cur);
+          cur = [];
+          n = 0;
+        }
+        cur.push({ id: s.id, c: s.c, w: s.w, e: s.e, p });
+        n += p.length;
+      }
+    }
+    if (cur.length) out.push(cur);
     return out;
   }
   load(strokes) {
