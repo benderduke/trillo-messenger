@@ -13,6 +13,8 @@ Un messenger web in stile anni 2000 (lista amici, stati, messaggio personale, fi
 ```bash
 npm install
 npm start            # http://localhost:8080
+npm run test:pq      # test della crittografia post-quantistica (senza browser)
+npm run build:vendor # rigenera public/vendor/noble-pq.js da @noble/post-quantum
 ```
 
 Apri due browser diversi (o una finestra normale e una in incognito), registra due utenti, crea un invito con “Aggiungi amico” e apri il link dall'altro browser.
@@ -49,6 +51,9 @@ Non conserva mai messaggi in chiaro, né la cronologia, né i file.
 - La password non lascia mai il browser: al server arriva solo una chiave derivata con PBKDF2 (310.000 iterazioni), che il server a sua volta conserva con scrypt. Una seconda derivazione indipendente cifra la chiave privata (AES-GCM) prima di salvarla sul server, così puoi accedere da un altro dispositivo.
 - Per ogni amicizia: ECDH tra le due chiavi → HKDF → chiave **AES-256-GCM**. Ogni messaggio è legato a mittente e destinatario (dati autenticati), quindi il server non può rigirarlo.
 - I **segnali WebRTC** (offerte SDP con le impronte DTLS) sono cifrati e autenticati con la chiave dell'amicizia: il server non può sostituirli e mettersi in mezzo alla connessione P2P.
+- **Post-quantistica (ibrida)**: ogni utente ha anche una chiave **ML-KEM-768** (FIPS 203, libreria [@noble/post-quantum](https://github.com/paulmillr/noble-post-quantum), in `public/vendor/`). Per ogni amicizia ciascuno incapsula un segreto verso la chiave ML-KEM dell'altro e lo deposita sul server sigillato con la chiave classica (così il server non può sostituire le chiavi ML-KEM). La chiave dell'amicizia diventa HKDF(ECDH ‖ segreto A→B ‖ segreto B→A): resta sicura finché regge **almeno uno** tra P-256 e ML-KEM, quindi anche contro chi registra il traffico oggi per decifrarlo con un futuro computer quantistico. Messaggi, file, vocali e segnali delle chiamate usano questa chiave (formato `2.iv.ct`); la chat mostra **🛡️ PQ** quando è attiva. Dopo il primo messaggio ibrido di un amico, i suoi messaggi solo classici vengono rifiutati.
+- **Account esistenti**: al primo accesso con la password il browser genera la chiave ML-KEM e ricifra la chiave privata; gli amici passano da soli alla chiave ibrida quando entrambi sono aggiornati. Fino ad allora tutto continua a funzionare con la chiave classica, e la cronologia resta. Le riunioni usano già solo AES-256 con un segreto nel link, che è resistente ai computer quantistici.
+- Audio e video delle chiamate viaggiano in DTLS-SRTP, gestito dal browser: la cifratura post-quantistica lì dipende dal browser e non dall'app.
 - Il **link d'invito** contiene l'impronta della chiave di chi invita: chi lo apre verifica che il server gli abbia dato la chiave giusta.
 - Ogni conversazione ha un **numero di sicurezza** (🛡️ nella finestra di chat) da confrontare a voce per una verifica completa. Se la chiave di un amico cambia, la chat mostra un avviso.
 

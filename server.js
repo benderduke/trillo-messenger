@@ -20,7 +20,9 @@ const MAX_QUEUE_PER_USER = 500;
 const MAX_WS_PAYLOAD = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------- persistenza
-let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {} };
+// pqCts: "da>a" -> segreto ML-KEM incapsulato da "da" verso "a", sigillato dai client
+// (pubblico per natura: senza la chiave privata di "a" non serve a nulla).
+let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {}, pqCts: {} };
 function load() {
   try {
     db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
@@ -76,6 +78,11 @@ function safeEqual(a, b) {
 function str(v, max) {
   return typeof v === 'string' && v.length > 0 && v.length <= max;
 }
+// Chiave pubblica ML-KEM-768: 1184 byte -> 1579 caratteri base64url
+const PQ_PUB_RE = /^[A-Za-z0-9_-]{1579}$/;
+function validEncKey(ek) {
+  return ek && str(ek.salt, 64) && str(ek.iv, 64) && str(ek.data, 4096);
+}
 function validJwk(j) {
   return j && typeof j === 'object' && j.kty === 'EC' && j.crv === 'P-256' && str(j.x, 64) && str(j.y, 64) && !j.d;
 }
@@ -90,13 +97,17 @@ function rateLimited(ip) {
   return a.length > 30;
 }
 
-function publicProfile(u) {
+// viewer: chi riceve il profilo (per allegare lo scambio post-quantistico tra i due)
+function publicProfile(u, viewer) {
   const user = db.users[u];
   const live = online.get(u);
   return {
     username: u,
     displayName: user.displayName,
     publicKey: user.publicKey,
+    pqPublicKey: user.pqPublicKey || null,
+    pqCt: (viewer && db.pqCts[`${u}>${viewer}`]) || null,
+    pqCtOut: !!(viewer && db.pqCts[`${viewer}>${u}`]),
     online: !!live && live.presence.status !== 'invisible',
     status: live && live.presence.status !== 'invisible' ? live.presence.status : 'offline',
     psm: user.psm || '',
@@ -192,8 +203,9 @@ async function handleApi(req, res, url) {
     if (db.users[username]) return sendJson(res, 409, { error: 'Nome utente già in uso' });
     if (!str(body.authKey, 200) || !str(body.authSalt, 64) || !str(body.displayName, 64) || !validJwk(body.publicKey))
       return sendJson(res, 400, { error: 'Dati mancanti' });
+    if (body.pqPublicKey != null && !PQ_PUB_RE.test(String(body.pqPublicKey))) return sendJson(res, 400, { error: 'Chiave post-quantistica non valida' });
     const ek = body.encPrivateKey;
-    if (!ek || !str(ek.salt, 64) || !str(ek.iv, 64) || !str(ek.data, 4096)) return sendJson(res, 400, { error: 'Chiave cifrata mancante' });
+    if (!validEncKey(ek)) return sendJson(res, 400, { error: 'Chiave cifrata mancante' });
     const hashSalt = randomToken(16);
     db.users[username] = {
       displayName: body.displayName.trim(),
@@ -202,6 +214,7 @@ async function handleApi(req, res, url) {
       authHash: hashAuth(body.authKey, hashSalt),
       publicKey: { kty: 'EC', crv: 'P-256', x: body.publicKey.x, y: body.publicKey.y },
       encPrivateKey: { salt: ek.salt, iv: ek.iv, data: ek.data },
+      pqPublicKey: body.pqPublicKey || null,
       psm: '',
       created: Date.now(),
     };
@@ -218,6 +231,22 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { token: createSession(username), user: selfProfile(username) });
   }
 
+  if (url.pathname === '/api/pq-upgrade') {
+    // Account esistente che aggiunge la chiave ML-KEM-768 (una sola volta) e il
+    // contenitore della chiave privata ricifrato che ora contiene anche il suo seme.
+    const session = str(body.token, 100) && db.sessions[body.token];
+    if (!session || session.expires < Date.now() || !db.users[session.username]) return sendJson(res, 401, { error: 'Sessione non valida' });
+    const user = db.users[session.username];
+    if (user.pqPublicKey) return sendJson(res, 409, { error: 'Chiave post-quantistica già presente' });
+    if (!PQ_PUB_RE.test(String(body.pqPublicKey)) || !validEncKey(body.encPrivateKey)) return sendJson(res, 400, { error: 'Dati non validi' });
+    const ek = body.encPrivateKey;
+    user.pqPublicKey = body.pqPublicKey;
+    user.encPrivateKey = { salt: ek.salt, iv: ek.iv, data: ek.data };
+    save();
+    broadcastPresence(session.username);
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (url.pathname === '/api/logout') {
     if (str(body.token, 100)) delete db.sessions[body.token];
     save();
@@ -228,7 +257,14 @@ async function handleApi(req, res, url) {
 
 function selfProfile(u) {
   const user = db.users[u];
-  return { username: u, displayName: user.displayName, publicKey: user.publicKey, encPrivateKey: user.encPrivateKey, psm: user.psm || '' };
+  return {
+    username: u,
+    displayName: user.displayName,
+    publicKey: user.publicKey,
+    pqPublicKey: user.pqPublicKey || null,
+    encPrivateKey: user.encPrivateKey,
+    psm: user.psm || '',
+  };
 }
 
 let _secret;
@@ -286,8 +322,7 @@ function sendTo(username, obj) {
   return true;
 }
 function broadcastPresence(username) {
-  const profile = publicProfile(username);
-  for (const f of friendsOf(username)) sendTo(f, { t: 'presence', friend: profile });
+  for (const f of friendsOf(username)) sendTo(f, { t: 'presence', friend: publicProfile(username, f) });
 }
 
 wss.on('connection', (ws, req) => {
@@ -316,7 +351,7 @@ wss.on('connection', (ws, req) => {
   send(ws, {
     t: 'state',
     me: { ...selfProfile(me), status: live.presence.status },
-    friends: friendsOf(me).filter((f) => db.users[f]).map(publicProfile),
+    friends: friendsOf(me).filter((f) => db.users[f]).map((f) => publicProfile(f, me)),
   });
   flushQueue(me);
   if (!wasOnline) broadcastPresence(me);
@@ -374,7 +409,7 @@ function handle(ws, me, m) {
       const inv = db.invites[m.token];
       if (!inv || inv.expires < Date.now() || !db.users[inv.from])
         return send(ws, { t: 'invite-info', reqId: m.reqId, error: 'Invito non valido o scaduto' });
-      send(ws, { t: 'invite-info', reqId: m.reqId, from: publicProfile(inv.from) });
+      send(ws, { t: 'invite-info', reqId: m.reqId, from: publicProfile(inv.from, me) });
       break;
     }
     case 'invite-accept': {
@@ -386,14 +421,16 @@ function handle(ws, me, m) {
       const key = pairKey(me, inv.from);
       if (!db.friendships.includes(key)) db.friendships.push(key);
       save();
-      send(ws, { t: 'invite-accepted', reqId: m.reqId, friend: publicProfile(inv.from) });
-      for (const s of online.get(me).sockets) if (s !== ws) send(s, { t: 'friend-added', friend: publicProfile(inv.from) });
-      sendTo(inv.from, { t: 'friend-added', friend: publicProfile(me) });
+      send(ws, { t: 'invite-accepted', reqId: m.reqId, friend: publicProfile(inv.from, me) });
+      for (const s of online.get(me).sockets) if (s !== ws) send(s, { t: 'friend-added', friend: publicProfile(inv.from, me) });
+      sendTo(inv.from, { t: 'friend-added', friend: publicProfile(me, inv.from) });
       break;
     }
     case 'friend-remove': {
       const key = pairKey(me, String(m.username));
       db.friendships = db.friendships.filter((p) => p !== key);
+      delete db.pqCts[`${me}>${m.username}`];
+      delete db.pqCts[`${m.username}>${me}`];
       save();
       sendTo(me, { t: 'friend-removed', username: m.username });
       sendTo(m.username, { t: 'friend-removed', username: me });
@@ -403,6 +440,17 @@ function handle(ws, me, m) {
       // Segnali WebRTC: gia' cifrati e autenticati dai client, li inoltriamo e basta.
       if (!areFriends(me, m.to) || !str(m.data, 64 * 1024)) return;
       sendTo(m.to, { t: 'signal', from: me, data: m.data });
+      break;
+    }
+    case 'pq-ct': {
+      // Segreto ML-KEM incapsulato verso un amico, gia' sigillato dal client.
+      // Si deposita una volta sola: i client lo ricalcolano identico.
+      if (!areFriends(me, m.to) || !str(m.data, 4096)) return;
+      const k = `${me}>${m.to}`;
+      if (db.pqCts[k]) return;
+      db.pqCts[k] = m.data;
+      save();
+      sendTo(m.to, { t: 'pq-ct', from: me, data: m.data });
       break;
     }
     case 'relay': {
