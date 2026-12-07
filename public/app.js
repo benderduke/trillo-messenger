@@ -27,7 +27,7 @@ const EMOTICONS = { ':)': '🙂', ':-)': '🙂', ':(': '🙁', ':-(': '🙁', ';
 
 const S = {
   store: null,
-  session: null, // { token, username, privateKey }
+  session: null, // { token, username, privateKey, pqSeed }
   me: null,
   friends: new Map(),
   chats: new Map(),
@@ -159,34 +159,55 @@ async function api(path, body) {
 
 async function register(username, displayName, password) {
   const identity = await C.generateIdentity();
+  const pqSeed = C.newPqSeed();
   const authSalt = C.b64.enc(C.randomBytes(16));
   const [authKey, encPrivateKey, publicKey] = await Promise.all([
     C.deriveAuthKey(password, authSalt),
-    C.wrapPrivateKey(identity.privateKey, password),
+    C.wrapPrivateKey(identity.privateKey, password, pqSeed),
     C.exportPublic(identity.publicKey),
   ]);
-  const res = await api('/api/register', { username, displayName, authKey, authSalt, publicKey, encPrivateKey });
-  const privateKey = await C.unwrapPrivateKey(encPrivateKey, password);
-  await saveSession(res, privateKey);
+  const pqPublicKey = C.pqKeys(pqSeed).publicKey;
+  const res = await api('/api/register', { username, displayName, authKey, authSalt, publicKey, pqPublicKey, encPrivateKey });
+  const { privateKey } = await C.unwrapPrivateKey(encPrivateKey, password);
+  await saveSession(res, privateKey, pqSeed);
 }
 
 async function login(username, password) {
   const pre = await fetch('/api/prelogin?username=' + encodeURIComponent(username)).then((r) => r.json());
   const authKey = await C.deriveAuthKey(password, pre.authSalt);
   const res = await api('/api/login', { username, authKey });
-  let privateKey;
+  let unwrapped;
   try {
-    privateKey = await C.unwrapPrivateKey(res.user.encPrivateKey, password);
+    unwrapped = await C.unwrapPrivateKey(res.user.encPrivateKey, password);
   } catch {
     throw new Error('Impossibile sbloccare la chiave di cifratura');
   }
-  await saveSession(res, privateKey);
+  let { privateKey, pqSeed, jwk } = unwrapped;
+  if (!pqSeed) pqSeed = await upgradeToPq(res.token, jwk, password);
+  jwk = null;
+  await saveSession(res, privateKey, pqSeed);
 }
 
-async function saveSession(res, privateKey) {
+// Account creato prima della crittografia post-quantistica: generiamo la coppia
+// ML-KEM-768, ricifriamo il contenitore della chiave privata con la password
+// (che qui abbiamo) e lo pubblichiamo insieme alla nuova chiave pubblica.
+// Se non riesce (es. server vecchio) si continua con la sola crittografia classica.
+async function upgradeToPq(token, jwk, password) {
+  try {
+    const pqSeed = C.newPqSeed();
+    const encPrivateKey = await C.wrapPrivateKey(jwk, password, pqSeed);
+    await api('/api/pq-upgrade', { token, pqPublicKey: C.pqKeys(pqSeed).publicKey, encPrivateKey });
+    return pqSeed;
+  } catch (e) {
+    console.warn('aggiornamento post-quantistico non riuscito:', e.message);
+    return null;
+  }
+}
+
+async function saveSession(res, privateKey, pqSeed) {
   const username = res.user.username;
   S.store = await LocalStore.open(username);
-  S.session = { token: res.token, username, privateKey };
+  S.session = { token: res.token, username, privateKey, pqSeed: pqSeed || null };
   await S.store.set('session', S.session);
   localStorage.setItem('trillo.lastUser', username);
 }
@@ -326,6 +347,14 @@ async function onServer(m) {
     case 'signal':
       await onSignal(m.from, m.data);
       break;
+    case 'pq-ct': {
+      const f = S.friends.get(m.from);
+      if (f) {
+        f.profile.pqCt = m.data;
+        await updatePq(f).catch((e) => console.warn('scambio post-quantistico', m.from, e));
+      }
+      break;
+    }
     case 'relay-batch': {
       const ids = [];
       for (const it of m.items) {
@@ -414,6 +443,12 @@ function showMenu() {
     body.append(
       h('p', {}, 'Sei connesso come ', h('b', { text: S.me.displayName }), ` (@${S.me.username}).`),
       h('p', { class: 'hint', text: 'Impronta della tua chiave pubblica: ' + fp }),
+      h('p', {
+        class: 'hint',
+        text: S.session.pqSeed
+          ? '🛡️ Crittografia post-quantistica attiva (P-256 + ML-KEM-768).'
+          : '⚠️ Crittografia post-quantistica non ancora attiva su questo account: esci e rientra con la password per attivarla.',
+      }),
       h(
         'div',
         { class: 'menu-list' },
@@ -433,18 +468,21 @@ async function upsertFriend(p, { quiet = false } = {}) {
   let f = S.friends.get(p.username);
   const wasOnline = f ? f.profile.online : false;
   if (!f) {
-    f = { profile: p, unread: 0, link: null, frags: new Map(), outgoing: new Map(), incoming: new Map(), lastNudge: 0 };
+    f = { profile: p, unread: 0, link: null, frags: new Map(), outgoing: new Map(), incoming: new Map(), lastNudge: 0, key2: null, pq: {} };
     S.friends.set(p.username, f);
     f.key = await C.deriveFriendKey(S.session.privateKey, me(), p.publicKey, p.username);
     await checkPin(f);
   } else {
     if (p.publicKey.x !== f.profile.publicKey.x || p.publicKey.y !== f.profile.publicKey.y) {
       f.key = await C.deriveFriendKey(S.session.privateKey, me(), p.publicKey, p.username);
+      f.key2 = null;
+      f.pq = {};
       f.profile = p;
       await checkPin(f);
     }
     f.profile = p;
   }
+  await updatePq(f).catch((e) => console.warn('scambio post-quantistico', p.username, e));
   if (p.online && !f.link && !S.stopped) ensureLink(f);
   if (!p.online && f.link) f.link.close();
   if (!quiet && p.online && !wasOnline && S.initialSync) {
@@ -453,6 +491,84 @@ async function upsertFriend(p, { quiet = false } = {}) {
   }
   if (!quiet) renderContacts();
   updateChatHeader(f);
+}
+
+// ============================================================ post-quantistico
+// Scambio ML-KEM-768 per un'amicizia (vedi crypto.js). Ognuno dei due incapsula
+// un segreto verso la chiave ML-KEM dell'altro e lo deposita sul server, sigillato
+// con la chiave classica dell'amicizia: cosi' il server non puo' sostituire le
+// chiavi ML-KEM senza essere scoperto. Quando ci sono entrambi i segreti, la
+// chiave dell'amicizia diventa ibrida (v2) e da li' in poi si usa solo quella.
+async function updatePq(f) {
+  const p = f.profile;
+  const seed = S.session.pqSeed;
+  if (!seed || !p.pqPublicKey || !S.me || !S.me.pqPublicKey) return;
+  const st = f.pq;
+  if (st.pub !== p.pqPublicKey) {
+    const out = await C.pqEncapsulate(seed, me(), p.pqPublicKey, p.username);
+    Object.assign(st, { pub: p.pqPublicKey, out, sent: false, ctIn: null });
+  }
+  // 1) il nostro segreto verso l'amico (deterministico: uguale su tutti i nostri dispositivi)
+  if (!p.pqCtOut && !st.sent) {
+    const rec = { ct: st.out.cipherText, to: await C.pqKeyId(p.pqPublicKey), from: await C.pqKeyId(S.me.pqPublicKey) };
+    if (wsSend({ t: 'pq-ct', to: p.username, data: await C.seal(f.key, rec, `pq:${me()}>${p.username}`) })) st.sent = true;
+  }
+  // 2) il segreto dell'amico verso di noi
+  if (p.pqCt && p.pqCt !== st.ctIn) {
+    let rec;
+    try {
+      rec = await C.open(f.key, p.pqCt, `pq:${p.username}>${me()}`);
+    } catch {
+      return console.warn('scambio post-quantistico non autentico scartato');
+    }
+    if (rec.to !== (await C.pqKeyId(S.me.pqPublicKey)) || rec.from !== (await C.pqKeyId(p.pqPublicKey)))
+      return console.warn('scambio post-quantistico con chiavi inattese scartato');
+    const ssIn = C.pqDecapsulate(seed, rec.ct);
+    f.key2 = await C.deriveHybridFriendKey(S.session.privateKey, me(), p.publicKey, p.username, st.out.sharedSecret, ssIn);
+    ssIn.fill(0);
+    st.ctIn = p.pqCt;
+    if (st.waiters) st.waiters.splice(0).forEach((w) => w());
+    updateChatHeader(f);
+  }
+}
+
+// Un messaggio v2 puo' arrivare (via P2P) un attimo prima del segreto dell'amico
+// (via server): aspettiamo un po' prima di arrenderci.
+function waitKey2(f, ms = 15000) {
+  if (f.key2) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const w = () => resolve(true);
+    (f.pq.waiters = f.pq.waiters || []).push(w);
+    setTimeout(() => resolve(!!f.key2), ms);
+  });
+}
+
+async function sealFor(f, obj, aad) {
+  return f.key2 ? C.seal(f.key2, obj, aad, 2) : C.seal(f.key, obj, aad);
+}
+
+async function openFrom(f, sealed, aad) {
+  if (C.sealedVersion(sealed) === 2) {
+    if (!f.key2 && !(await waitKey2(f))) throw new Error('chiave post-quantistica non disponibile');
+    const obj = await C.open(f.key2, sealed, aad);
+    if (!f.pqStrict) await markPqStrict(f);
+    return obj;
+  }
+  // Una volta ricevuto un messaggio ibrido, non accettiamo piu' messaggi solo classici
+  // da quell'amico (niente "downgrade").
+  if (f.pqStrict === undefined) f.pqStrict = !!(((await S.store.get('pins')) || {})[f.profile.username] || {}).pq;
+  if (f.pqStrict) throw new Error('messaggio solo classico rifiutato: la conversazione è post-quantistica');
+  return C.open(f.key, sealed, aad);
+}
+
+async function markPqStrict(f) {
+  f.pqStrict = true;
+  const pins = (await S.store.get('pins')) || {};
+  const pin = pins[f.profile.username];
+  if (pin && !pin.pq) {
+    pin.pq = true;
+    await S.store.set('pins', pins);
+  }
 }
 
 // "Trust on first use": ricordiamo l'impronta della chiave e avvisiamo se cambia.
@@ -465,7 +581,9 @@ async function checkPin(f, verified = false) {
     toast('Attenzione', `La chiave di ${f.profile.displayName} è cambiata`, () => openChat(f));
   }
   if (!old || old.fp !== fp || verified) {
-    pins[f.profile.username] = { fp, verified: verified || (old && old.fp === fp && old.verified) || false };
+    const same = old && old.fp === fp;
+    pins[f.profile.username] = { fp, verified: verified || (same && old.verified) || false, pq: (same && old.pq) || false };
+    f.pqStrict = pins[f.profile.username].pq;
     await S.store.set('pins', pins);
   }
 }
@@ -651,7 +769,7 @@ function ensureLink(f) {
 }
 
 async function sendSignal(f, payload) {
-  const data = await C.seal(f.key, payload, `sig:${me()}>${f.profile.username}`);
+  const data = await sealFor(f, payload, `sig:${me()}>${f.profile.username}`);
   wsSend({ t: 'signal', to: f.profile.username, data });
 }
 
@@ -660,7 +778,7 @@ async function onSignal(from, data) {
   if (!f || S.stopped) return;
   let payload;
   try {
-    payload = await C.open(f.key, data, `sig:${from}>${me()}`);
+    payload = await openFrom(f, data, `sig:${from}>${me()}`);
   } catch {
     return console.warn('segnale non autentico scartato');
   }
@@ -705,7 +823,7 @@ function onWire(f, str) {
 // Invia un oggetto cifrato: diretto se c'e' il canale P2P, altrimenti tramite la
 // coda del server (solo se consentito). Restituisce 'p2p', 'relay' o false.
 async function sendPayload(f, obj, { p2pOnly = false } = {}) {
-  const sealed = await C.seal(f.key, obj, `${me()}>${f.profile.username}`);
+  const sealed = await sealFor(f, obj, `${me()}>${f.profile.username}`);
   if (f.link && f.link.isOpen) {
     sendWire(f, sealed);
     return 'p2p';
@@ -720,7 +838,7 @@ async function onIncoming(from, sealed, via) {
   if (!f) return;
   let p;
   try {
-    p = await C.open(f.key, sealed, `${from}>${me()}`);
+    p = await openFrom(f, sealed, `${from}>${me()}`);
   } catch {
     return console.warn('messaggio non decifrabile scartato');
   }
@@ -1098,11 +1216,12 @@ function updateChatHeader(f) {
   av.dataset.status = p.status;
   const direct = f.link && f.link.isOpen;
   const ls = $('.link-state', el);
-  ls.textContent = direct ? '🔒 diretto P2P' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda';
+  ls.textContent = (direct ? '🔒 diretto P2P' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda') + (f.key2 ? ' · 🛡️ PQ' : '');
   ls.className = 'link-state' + (direct ? ' p2p' : '');
   ls.title = direct
     ? 'Connessione diretta tra i vostri browser, cifrata end-to-end'
     : 'I messaggi sono cifrati end-to-end e il server li conserva solo finché non vengono consegnati';
+  if (f.key2) ls.title += '. Cifratura ibrida post-quantistica (P-256 + ML-KEM-768).';
   for (const act of ['video', 'audio', 'file']) $(`[data-act=${act}]`, el).disabled = !direct;
 }
 
@@ -1523,6 +1642,11 @@ function showFriendInfo(f) {
       h('p', { class: 'hint', text: 'Confrontatelo di persona o al telefono: se è uguale su entrambi i dispositivi, nessuno si è messo in mezzo.' }),
       pin && pin.verified ? h('p', { class: 'ok-text', text: '✓ Chiave verificata tramite il link d\'invito' }) : null,
       h('p', { text: direct ? '🔒 Connessione diretta P2P attiva' : '🔒 Connessione diretta non attiva: i messaggi passano cifrati dal server' }),
+      h('p', {
+        text: f.key2
+          ? '🛡️ Cifratura post-quantistica attiva: messaggi, file, vocali e segnali delle chiamate usano una chiave ibrida P-256 + ML-KEM-768.'
+          : '⚠️ Cifratura post-quantistica non ancora attiva con questo amico (si attiva da sola quando entrambi usate la versione aggiornata).',
+      }),
       h(
         'div',
         { class: 'actions' },

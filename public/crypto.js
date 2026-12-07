@@ -1,4 +1,7 @@
-// Crittografia lato client (WebCrypto). Nessuna libreria esterna.
+// Crittografia lato client: WebCrypto + ML-KEM-768 (post-quantistico, FIPS 203)
+// da @noble/post-quantum, incluso come file statico in vendor/.
+import { ml_kem768 } from './vendor/noble-pq.js';
+
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const subtle = crypto.subtle;
@@ -49,21 +52,93 @@ export async function exportPublic(key) {
   return { kty: 'EC', crv: 'P-256', x: j.x, y: j.y };
 }
 
-export async function wrapPrivateKey(privateKey, password) {
+// Il contenitore cifrato con la password contiene la chiave ECDH (JWK) e, dalla
+// v0.3, il seme da 64 byte della chiave post-quantistica ML-KEM-768.
+// Formato legacy (v0.1/v0.2): il JWK da solo.
+export async function wrapPrivateKey(privateKey, password, pqSeed) {
   const salt = b64.enc(randomBytes(16));
   const iv = randomBytes(12);
-  const jwk = await subtle.exportKey('jwk', privateKey);
+  const jwk = privateKey.kty ? privateKey : await subtle.exportKey('jwk', privateKey);
   const k = await deriveWrapKey(password, salt);
-  const data = await subtle.encrypt({ name: 'AES-GCM', iv }, k, enc.encode(JSON.stringify(jwk)));
+  const inner = pqSeed ? { v: 2, ec: jwk, pq: b64.enc(pqSeed) } : jwk;
+  const data = await subtle.encrypt({ name: 'AES-GCM', iv }, k, enc.encode(JSON.stringify(inner)));
   return { salt, iv: b64.enc(iv), data: b64.enc(data) };
 }
 
+// Restituisce { privateKey, pqSeed, jwk }. pqSeed e' null per gli account creati
+// prima della crittografia post-quantistica (vanno aggiornati al login).
+// jwk serve solo per ricifrare il contenitore durante l'aggiornamento: va scartato subito.
 export async function unwrapPrivateKey(blob, password) {
   const k = await deriveWrapKey(password, blob.salt);
   const plain = await subtle.decrypt({ name: 'AES-GCM', iv: b64.dec(blob.iv) }, k, b64.dec(blob.data));
-  const jwk = JSON.parse(dec.decode(plain));
+  const inner = JSON.parse(dec.decode(plain));
+  const jwk = inner.v === 2 ? inner.ec : inner;
+  const pqSeed = inner.v === 2 ? b64.dec(inner.pq) : null;
   // Importata come NON esportabile: da qui in poi nessuno script puo' estrarla.
-  return subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const privateKey = await subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  return { privateKey, pqSeed, jwk: pqSeed ? null : jwk };
+}
+
+// ------------------------------------------------- post-quantistico (ML-KEM-768)
+// Ogni utente ha, oltre alla chiave ECDH P-256, una coppia ML-KEM-768 derivata da
+// un seme di 64 byte. Per ogni amicizia ciascuno dei due "incapsula" un segreto
+// verso la chiave ML-KEM dell'altro; la chiave dell'amicizia v2 e' HKDF di
+// ECDH || segreto A->B || segreto B->A. E' ibrida: resta sicura finche' regge
+// ALMENO UNO tra P-256 e ML-KEM, quindi anche contro un futuro computer
+// quantistico che decifri il traffico registrato oggi.
+export const PQ_SEED_BYTES = 64;
+export const newPqSeed = () => randomBytes(PQ_SEED_BYTES);
+
+export function pqKeys(seed) {
+  const { publicKey, secretKey } = ml_kem768.keygen(seed);
+  return { publicKey: b64.enc(publicKey), secretKey };
+}
+
+async function sha256b64(bytes) {
+  return b64.enc(await subtle.digest('SHA-256', bytes));
+}
+export const pqKeyId = (pqPublicKey) => sha256b64(b64.dec(pqPublicKey));
+
+async function hkdfBytes(ikm, salt, info, len) {
+  const k = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: enc.encode(salt), info: enc.encode(info) }, k, len * 8));
+}
+
+// Incapsulamento DETERMINISTICO: la casualita' (32 byte) e' derivata dal nostro seme,
+// dai nomi e dalla chiave dell'amico. Cosi' ogni nostro dispositivo ricalcola lo
+// stesso segreto senza doverlo salvare da nessuna parte.
+export async function pqEncapsulate(mySeed, myUsername, theirPqPublicKey, theirUsername) {
+  const pk = b64.dec(theirPqPublicKey);
+  const info = `${myUsername}>${theirUsername}|${await sha256b64(pk)}`;
+  const m = await hkdfBytes(mySeed, 'trillo-pq-encaps-v1', info, 32);
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(pk, m);
+  return { cipherText: b64.enc(cipherText), sharedSecret };
+}
+
+export function pqDecapsulate(mySeed, cipherText) {
+  const { secretKey } = ml_kem768.keygen(mySeed);
+  return ml_kem768.decapsulate(b64.dec(cipherText), secretKey);
+}
+
+// Chiave ibrida v2 per un'amicizia. ssOut = segreto che IO ho incapsulato verso
+// l'amico, ssIn = quello che l'amico ha incapsulato verso di me.
+export async function deriveHybridFriendKey(myPrivate, myUsername, theirPublicJwk, theirUsername, ssOut, ssIn) {
+  const pub = await subtle.importKey('jwk', theirPublicJwk, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const ecdh = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: pub }, myPrivate, 256));
+  // Ordine canonico: prima il segreto incapsulato dall'utente col nome "minore".
+  const [first, second] = myUsername < theirUsername ? [ssOut, ssIn] : [ssIn, ssOut];
+  const ikm = new Uint8Array([...ecdh, ...first, ...second]);
+  const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+  ecdh.fill(0);
+  ikm.fill(0);
+  const names = [myUsername, theirUsername].sort().join('|');
+  return subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('trillo-v2-hybrid-p256-mlkem768'), info: enc.encode(names) },
+    hk,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
 }
 
 // Impronta della chiave pubblica: SHA-256 di x||y, prime 15 byte in base64url (20 caratteri).
@@ -99,13 +174,23 @@ export async function deriveFriendKey(myPrivate, myUsername, theirPublicJwk, the
 
 // Cifra un oggetto. "aad" lega il messaggio al mittente/destinatario, cosi'
 // il server non puo' riutilizzarlo in un'altra direzione.
-export async function seal(key, obj, aad) {
+// Con version=2 (chiave ibrida) il formato diventa "2.iv.ct" e la versione entra
+// anche nei dati autenticati, cosi' non si puo' spacciare un v2 per un v1.
+export async function seal(key, obj, aad, version = 1) {
   const iv = randomBytes(12);
-  const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, enc.encode(JSON.stringify(obj)));
-  return b64.enc(iv) + '.' + b64.enc(ct);
+  const ad = version === 2 ? 'v2|' + aad : aad;
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(ad) }, key, enc.encode(JSON.stringify(obj)));
+  return (version === 2 ? '2.' : '') + b64.enc(iv) + '.' + b64.enc(ct);
 }
 
+// Versione di un messaggio sigillato: 2 se ibrido post-quantistico, altrimenti 1.
+export const sealedVersion = (sealed) => (sealed.startsWith('2.') && sealed.split('.').length === 3 ? 2 : 1);
+
 export async function open(key, sealed, aad) {
+  if (sealedVersion(sealed) === 2) {
+    sealed = sealed.slice(2);
+    aad = 'v2|' + aad;
+  }
   const [iv, ct] = sealed.split('.');
   const plain = await subtle.decrypt({ name: 'AES-GCM', iv: b64.dec(iv), additionalData: enc.encode(aad) }, key, b64.dec(ct));
   return JSON.parse(dec.decode(plain));
