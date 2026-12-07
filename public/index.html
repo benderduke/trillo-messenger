@@ -65,14 +65,18 @@
         </div>
       </div>
       <div class="toolbar">
-        <button id="btn-add" class="btn small" type="button">➕ Aggiungi amico</button>
+        <button id="btn-add" class="btn small" type="button" title="Aggiungi amico">➕ Amico</button>
+        <button id="btn-group" class="btn small" type="button" title="Nuovo gruppo">👪 Gruppo</button>
         <button id="btn-meet" class="btn small" type="button" title="Riunione con più persone">👥 Riunione</button>
         <span class="spacer"></span>
         <button id="btn-notify" class="btn icon" type="button" title="Notifiche">🔔</button>
         <button id="btn-sound" class="btn icon" type="button" title="Suoni">🔊</button>
         <button id="btn-menu" class="btn icon" type="button" title="Altro">⋯</button>
       </div>
-      <input id="search" class="search" placeholder="Cerca tra gli amici..." aria-label="Cerca">
+      <div class="search-row">
+        <input id="search" class="search" placeholder="Cerca tra amici e gruppi..." aria-label="Cerca tra amici e gruppi">
+        <button id="btn-find" class="btn small" type="button" title="Cerca dentro i messaggi e i file (Ctrl+K)">🔍 Messaggi</button>
+      </div>
       <div id="contacts" class="contacts"></div>
       <footer class="main-footer">🔒 Le chat restano solo su questo dispositivo</footer>
     </section>
@@ -102,6 +106,7 @@
         <button type="button" data-act="meet" title="Chiamata di gruppo / riunione">👥</button>
         <button type="button" data-act="nudge" title="Manda un trillo">〰️ Trillo</button>
         <span class="spacer"></span>
+        <button type="button" data-act="search" title="Cerca in questa conversazione">🔍</button>
         <button type="button" data-act="info" title="Info e sicurezza">🛡️</button>
       </div>
       <div class="call-area" hidden>

@@ -18,11 +18,17 @@ const INVITE_TTL = 7 * 24 * 3600 * 1000; // 7 giorni
 const QUEUE_TTL = 14 * 24 * 3600 * 1000; // i blob offline scadono dopo 14 giorni
 const MAX_QUEUE_PER_USER = 500;
 const MAX_WS_PAYLOAD = 4 * 1024 * 1024;
+const MAX_GROUP_MEMBERS = 50;
+const MAX_GROUPS_PER_OWNER = 100;
+const GROUP_EPOCHS_KEPT = 5; // buste delle ultime N chiavi, per i messaggi ancora in coda
 
 // ---------------------------------------------------------------- persistenza
 // pqCts: "da>a" -> segreto ML-KEM incapsulato da "da" verso "a", sigillato dai client
 // (pubblico per natura: senza la chiave privata di "a" non serve a nulla).
-let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {}, pqCts: {} };
+// groups: gid -> { owner, members: [username], epoch, env: { epoch: { member: busta sigillata } }, rekey }
+// Le buste contengono la chiave del gruppo cifrata dal proprietario per ogni membro:
+// il server non puo' aprirle (e il nome del gruppo sta solo li' dentro).
+let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {}, pqCts: {}, groups: {} };
 function load() {
   try {
     db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
@@ -352,6 +358,7 @@ wss.on('connection', (ws, req) => {
     t: 'state',
     me: { ...selfProfile(me), status: live.presence.status },
     friends: friendsOf(me).filter((f) => db.users[f]).map((f) => publicProfile(f, me)),
+    groups: groupsOf(me).map((gid) => groupView(gid, me)),
   });
   flushQueue(me);
   if (!wasOnline) broadcastPresence(me);
@@ -434,6 +441,12 @@ function handle(ws, me, m) {
       save();
       sendTo(me, { t: 'friend-removed', username: m.username });
       sendTo(m.username, { t: 'friend-removed', username: me });
+      // Il proprietario di un gruppo distribuisce la chiave tramite le amicizie:
+      // se l'amicizia finisce, l'ex amico esce dai suoi gruppi.
+      for (const [gid, g] of Object.entries(db.groups)) {
+        if (g.owner === me && g.members.includes(m.username)) groupDrop(gid, m.username);
+        else if (g.owner === m.username && g.members.includes(me)) groupDrop(gid, me);
+      }
       break;
     }
     case 'signal': {
@@ -474,10 +487,116 @@ function handle(ws, me, m) {
       save();
       break;
     }
+    case 'group-create':
+    case 'group-update': {
+      // Solo il proprietario crea e cambia un gruppo: ogni modifica (membri, nome)
+      // porta una chiave nuova (epoch + 1) con le buste per ciascun membro.
+      const reply = (error) => send(ws, { t: 'group-done', reqId: m.reqId, gid: m.gid, error });
+      if (!GID_RE.test(String(m.gid)) || !Array.isArray(m.members) || !m.env || typeof m.env !== 'object') return reply('Richiesta non valida');
+      const g = db.groups[m.gid];
+      if (m.t === 'group-create') {
+        if (g) return reply('Gruppo già esistente');
+        if (Object.values(db.groups).filter((x) => x.owner === me).length >= MAX_GROUPS_PER_OWNER) return reply('Hai troppi gruppi');
+        if (m.epoch !== 1) return reply('Richiesta non valida');
+      } else {
+        if (!g || g.owner !== me) return reply('Solo chi ha creato il gruppo può modificarlo');
+        if (m.epoch !== g.epoch + 1) return reply('Il gruppo è cambiato nel frattempo, riprova');
+      }
+      const members = [...new Set(m.members.map(String))];
+      if (!members.includes(me) || members.length < 2 || members.length > MAX_GROUP_MEMBERS) return reply(`Un gruppo ha da 2 a ${MAX_GROUP_MEMBERS} persone`);
+      for (const u of members) {
+        if (u !== me && (!db.users[u] || !areFriends(me, u))) return reply(`${u} non è tra i tuoi amici`);
+        if (!str(m.env[u], 16 * 1024)) return reply('Manca la chiave per ' + u);
+      }
+      const before = g ? g.members : [];
+      const env = Object.fromEntries(members.map((u) => [u, m.env[u]]));
+      const ng = g || (db.groups[m.gid] = { owner: me, members, epoch: 0, env: {}, created: Date.now() });
+      ng.members = members;
+      ng.epoch = m.epoch;
+      ng.env[m.epoch] = env;
+      ng.rekey = false;
+      for (const e of Object.keys(ng.env)) if (Number(e) <= m.epoch - GROUP_EPOCHS_KEPT) delete ng.env[e];
+      save();
+      // prima lo stato del gruppo, poi la risposta: il client lo trova gia' pronto
+      for (const u of members) sendTo(u, { t: 'group', group: groupView(m.gid, u) });
+      for (const u of before) if (!members.includes(u)) sendTo(u, { t: 'group-removed', gid: m.gid });
+      reply();
+      break;
+    }
+    case 'group-leave': {
+      const g = db.groups[m.gid];
+      if (!g || !g.members.includes(me)) return;
+      if (g.owner === me) {
+        // il proprietario che esce chiude il gruppo per tutti
+        delete db.groups[m.gid];
+        save();
+        for (const u of g.members) sendTo(u, { t: 'group-removed', gid: m.gid, closed: true });
+      } else groupDrop(m.gid, me);
+      break;
+    }
+    case 'group-relay': {
+      // Messaggio di gruppo gia' cifrato con la chiave del gruppo: una copia nella
+      // coda di ogni altro membro, cancellata alla conferma di ricezione.
+      const g = db.groups[m.gid];
+      if (!g || !g.members.includes(me) || !str(m.id, 64) || !str(m.data, MAX_WS_PAYLOAD)) return;
+      const ts = Date.now();
+      let full = 0;
+      for (const u of g.members) {
+        if (u === me) continue;
+        const q = (db.queue[u] = db.queue[u] || []);
+        if (q.length >= MAX_QUEUE_PER_USER) {
+          full++;
+          continue;
+        }
+        const item = { id: m.id, from: me, gid: m.gid, data: m.data, ts };
+        q.push(item);
+        sendTo(u, { t: 'relay-batch', items: [item] });
+      }
+      save();
+      send(ws, { t: 'group-stored', id: m.id, full });
+      break;
+    }
     case 'ping':
       send(ws, { t: 'pong' });
       break;
   }
+}
+
+// ---------------------------------------------------------------- gruppi
+const GID_RE = /^[A-Za-z0-9_-]{16,32}$/;
+const groupsOf = (u) => Object.keys(db.groups).filter((gid) => db.groups[gid].members.includes(u));
+
+// Cio' che un membro vede di un gruppo: chi c'e' (serve per mostrare i nomi) e
+// le SUE buste. Il nome del gruppo e la chiave sono dentro le buste, cifrati.
+function groupView(gid, viewer) {
+  const g = db.groups[gid];
+  const env = {};
+  for (const [e, byMember] of Object.entries(g.env)) if (byMember[viewer]) env[e] = byMember[viewer];
+  return {
+    gid,
+    owner: g.owner,
+    epoch: g.epoch,
+    rekey: !!g.rekey,
+    members: g.members.filter((u) => db.users[u]).map((u) => ({ username: u, displayName: db.users[u].displayName })),
+    env,
+  };
+}
+
+// Un membro esce (o viene tolto per fine amicizia): da subito non riceve piu'
+// nulla; il proprietario, appena e' online, genera una chiave nuova (rekey).
+function groupDrop(gid, u) {
+  const g = db.groups[gid];
+  g.members = g.members.filter((x) => x !== u);
+  for (const byMember of Object.values(g.env)) delete byMember[u];
+  if (g.members.length < 2 || !g.members.includes(g.owner)) {
+    delete db.groups[gid];
+    for (const x of [...g.members, u]) sendTo(x, { t: 'group-removed', gid, closed: true });
+  } else {
+    g.rekey = true;
+    sendTo(u, { t: 'group-removed', gid });
+    for (const x of g.members) sendTo(x, { t: 'group', group: groupView(gid, x) });
+  }
+  save();
 }
 
 // ---------------------------------------------------------------- riunioni

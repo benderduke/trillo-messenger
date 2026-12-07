@@ -215,3 +215,48 @@ export async function deriveRoomKey(secret) {
     ['encrypt', 'decrypt']
   );
 }
+
+// ------------------------------------------------------------------ gruppi
+// Ogni gruppo ha una chiave AES-256 casuale per "epoca": il proprietario la genera
+// e la mette in una busta per ciascun membro, sigillata con la chiave della loro
+// amicizia (ibrida P-256 + ML-KEM-768 quando attiva). Ogni cambio di membri o di
+// nome porta una chiave nuova, cosi' chi esce non legge i messaggi successivi.
+// AES-256 con una chiave casuale e' gia' resistente ai computer quantistici: la
+// parte delicata e' la distribuzione, che passa dalle chiavi ibride.
+export const newGroupKeyRaw = () => randomBytes(32);
+
+export function importGroupKey(raw) {
+  return subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+// Chiave per le buste destinate a se stessi (gli altri propri dispositivi):
+// ECDH con la propria chiave pubblica + ML-KEM verso se stessi, deterministico.
+export async function deriveSelfKey(myPrivate, myUsername, myPublicJwk, pqSeed, myPqPublicKey) {
+  if (pqSeed && myPqPublicKey) {
+    const { sharedSecret } = await pqEncapsulate(pqSeed, myUsername, myPqPublicKey, myUsername);
+    return { key: await deriveHybridFriendKey(myPrivate, myUsername, myPublicJwk, myUsername, sharedSecret, sharedSecret), version: 2 };
+  }
+  return { key: await deriveFriendKey(myPrivate, myUsername, myPublicJwk, myUsername), version: 1 };
+}
+
+// Messaggio di gruppo: "g<epoca>.iv.ct". Il mittente (attestato dal server) e
+// l'epoca entrano nei dati autenticati, il gruppo pure.
+const groupAad = (gid, epoch, from) => `grp|${gid}|${epoch}|${from}`;
+
+export async function sealGroup(key, gid, epoch, from, obj) {
+  const iv = randomBytes(12);
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(groupAad(gid, epoch, from)) }, key, enc.encode(JSON.stringify(obj)));
+  return `g${epoch}.${b64.enc(iv)}.${b64.enc(ct)}`;
+}
+
+export function groupEpochOf(sealed) {
+  const m = /^g(\d{1,9})\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.exec(sealed);
+  return m ? Number(m[1]) : null;
+}
+
+export async function openGroup(key, gid, from, sealed) {
+  const [head, iv, ct] = sealed.split('.');
+  const epoch = Number(head.slice(1));
+  const plain = await subtle.decrypt({ name: 'AES-GCM', iv: b64.dec(iv), additionalData: enc.encode(groupAad(gid, epoch, from)) }, key, b64.dec(ct));
+  return JSON.parse(dec.decode(plain));
+}

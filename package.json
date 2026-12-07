@@ -9,7 +9,8 @@
     "test:meet": "node tests/meet-e2e.js",
     "build:vendor": "node scripts/build-vendor.js",
     "test:pq": "node tests/pq.test.mjs",
-    "test:pq-e2e": "node tests/pq-e2e.js"
+    "test:pq-e2e": "node tests/pq-e2e.js",
+    "test:group": "node tests/group-e2e.js"
   },
   "license": "UNLICENSED",
   "dependencies": {
