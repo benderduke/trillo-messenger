@@ -10,7 +10,11 @@
     "test:pwa": "node tests/pwa-e2e.js",
     "test:multi": "node tests/multi-device-e2e.js",
     "test:rate": "node --test tests/rate-limit.test.js",
-    "test:meet-big": "node tests/meet-big-e2e.js"
+    "test:meet-big": "node tests/meet-big-e2e.js",
+    "build:vendor": "node scripts/build-vendor.js",
+    "test:pq": "node tests/pq.test.mjs",
+    "test:pq-e2e": "node tests/pq-e2e.js",
+    "test:group": "node tests/group-e2e.js"
   },
   "license": "UNLICENSED",
   "dependencies": {
@@ -18,6 +22,8 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@noble/post-quantum": "0.7.1",
+    "esbuild": "^0.28.2",
     "playwright-core": "^1.65.2"
   },
   "private": true,

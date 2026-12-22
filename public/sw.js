@@ -2,7 +2,7 @@
 // e mostra le notifiche push (messaggi, trilli, chiamate) quando l'app non e' in primo piano.
 const CACHE = 'trillo-v5';
 const BASE = new URL('./', self.registration.scope).pathname; // "/" oppure "/trillo/"
-const SHELL = ['', 'index.html', 'styles.css', 'app.js', 'crypto.js', 'db.js', 'peer.js', 'sounds.js', 'wakelock.js', 'whiteboard.js',
+const SHELL = ['', 'index.html', 'styles.css', 'app.js', 'crypto.js', 'vendor/noble-pq.js', 'db.js', 'peer.js', 'sounds.js', 'wakelock.js', 'whiteboard.js',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'icon-180.png', 'badge-72.png',
   'manifest.webmanifest', 'meet.html', 'meet.js', 'meet.css', 'legal.html'].map((p) => BASE + p);
 

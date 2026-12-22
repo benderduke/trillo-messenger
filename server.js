@@ -22,9 +22,17 @@ const MAX_QUEUE_PER_USER = 500;
 const MAX_WS_PAYLOAD = 4 * 1024 * 1024;
 // Reverse proxy (nginx, Caddy) di cui accettiamo X-Real-IP e X-Forwarded-For
 const TRUST_PROXY = new Set((process.env.TRUST_PROXY || '127.0.0.1,::1').split(',').map((s) => s.trim()).filter(Boolean));
+const MAX_GROUP_MEMBERS = 50;
+const MAX_GROUPS_PER_OWNER = 100;
+const GROUP_EPOCHS_KEPT = 5; // buste delle ultime N chiavi, per i messaggi ancora in coda
 
 // ---------------------------------------------------------------- persistenza
-let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {}, push: {} };
+// pqCts: "da>a" -> segreto ML-KEM incapsulato da "da" verso "a", sigillato dai client
+// (pubblico per natura: senza la chiave privata di "a" non serve a nulla).
+// groups: gid -> { owner, members: [username], epoch, env: { epoch: { member: busta sigillata } }, rekey }
+// Le buste contengono la chiave del gruppo cifrata dal proprietario per ogni membro:
+// il server non puo' aprirle (e il nome del gruppo sta solo li' dentro).
+let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {}, push: {}, pqCts: {}, groups: {} };
 function load() {
   try {
     db = Object.assign(db, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
@@ -127,6 +135,11 @@ function safeEqual(a, b) {
 function str(v, max) {
   return typeof v === 'string' && v.length > 0 && v.length <= max;
 }
+// Chiave pubblica ML-KEM-768: 1184 byte -> 1579 caratteri base64url
+const PQ_PUB_RE = /^[A-Za-z0-9_-]{1579}$/;
+function validEncKey(ek) {
+  return ek && str(ek.salt, 64) && str(ek.iv, 64) && str(ek.data, 4096);
+}
 function validJwk(j) {
   return j && typeof j === 'object' && j.kty === 'EC' && j.crv === 'P-256' && str(j.x, 64) && str(j.y, 64) && !j.d;
 }
@@ -157,13 +170,17 @@ setInterval(() => {
   for (const [ip, a] of attempts) if (a[a.length - 1] <= limit) attempts.delete(ip);
 }, ATTEMPTS_WINDOW).unref();
 
-function publicProfile(u) {
+// viewer: chi riceve il profilo (per allegare lo scambio post-quantistico tra i due)
+function publicProfile(u, viewer) {
   const user = db.users[u];
   const live = online.get(u);
   return {
     username: u,
     displayName: user.displayName,
     publicKey: user.publicKey,
+    pqPublicKey: user.pqPublicKey || null,
+    pqCt: (viewer && db.pqCts[`${u}>${viewer}`]) || null,
+    pqCtOut: !!(viewer && db.pqCts[`${viewer}>${u}`]),
     online: !!live && live.presence.status !== 'invisible',
     status: live && live.presence.status !== 'invisible' ? live.presence.status : 'offline',
     // app in background sul telefono: niente P2P, i messaggi passano dal server + notifica push
@@ -262,8 +279,9 @@ async function handleApi(req, res, url) {
     if (db.users[username]) return sendJson(res, 409, { error: 'Nome utente già in uso' });
     if (!str(body.authKey, 200) || !str(body.authSalt, 64) || !str(body.displayName, 64) || !validJwk(body.publicKey))
       return sendJson(res, 400, { error: 'Dati mancanti' });
+    if (body.pqPublicKey != null && !PQ_PUB_RE.test(String(body.pqPublicKey))) return sendJson(res, 400, { error: 'Chiave post-quantistica non valida' });
     const ek = body.encPrivateKey;
-    if (!ek || !str(ek.salt, 64) || !str(ek.iv, 64) || !str(ek.data, 4096)) return sendJson(res, 400, { error: 'Chiave cifrata mancante' });
+    if (!validEncKey(ek)) return sendJson(res, 400, { error: 'Chiave cifrata mancante' });
     const hashSalt = randomToken(16);
     db.users[username] = {
       displayName: body.displayName.trim(),
@@ -272,6 +290,7 @@ async function handleApi(req, res, url) {
       authHash: hashAuth(body.authKey, hashSalt),
       publicKey: { kty: 'EC', crv: 'P-256', x: body.publicKey.x, y: body.publicKey.y },
       encPrivateKey: { salt: ek.salt, iv: ek.iv, data: ek.data },
+      pqPublicKey: body.pqPublicKey || null,
       psm: '',
       created: Date.now(),
     };
@@ -288,6 +307,22 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { token: createSession(username), user: selfProfile(username) });
   }
 
+  if (url.pathname === '/api/pq-upgrade') {
+    // Account esistente che aggiunge la chiave ML-KEM-768 (una sola volta) e il
+    // contenitore della chiave privata ricifrato che ora contiene anche il suo seme.
+    const session = str(body.token, 100) && db.sessions[body.token];
+    if (!session || session.expires < Date.now() || !db.users[session.username]) return sendJson(res, 401, { error: 'Sessione non valida' });
+    const user = db.users[session.username];
+    if (user.pqPublicKey) return sendJson(res, 409, { error: 'Chiave post-quantistica già presente' });
+    if (!PQ_PUB_RE.test(String(body.pqPublicKey)) || !validEncKey(body.encPrivateKey)) return sendJson(res, 400, { error: 'Dati non validi' });
+    const ek = body.encPrivateKey;
+    user.pqPublicKey = body.pqPublicKey;
+    user.encPrivateKey = { salt: ek.salt, iv: ek.iv, data: ek.data };
+    save();
+    broadcastPresence(session.username);
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (url.pathname === '/api/logout') {
     if (str(body.token, 100)) delete db.sessions[body.token];
     save();
@@ -298,7 +333,14 @@ async function handleApi(req, res, url) {
 
 function selfProfile(u) {
   const user = db.users[u];
-  return { username: u, displayName: user.displayName, publicKey: user.publicKey, encPrivateKey: user.encPrivateKey, psm: user.psm || '' };
+  return {
+    username: u,
+    displayName: user.displayName,
+    publicKey: user.publicKey,
+    pqPublicKey: user.pqPublicKey || null,
+    encPrivateKey: user.encPrivateKey,
+    psm: user.psm || '',
+  };
 }
 
 let _secret;
@@ -356,8 +398,7 @@ function sendTo(username, obj) {
   return true;
 }
 function broadcastPresence(username) {
-  const profile = publicProfile(username);
-  for (const f of friendsOf(username)) sendTo(f, { t: 'presence', friend: profile });
+  for (const f of friendsOf(username)) sendTo(f, { t: 'presence', friend: publicProfile(username, f) });
 }
 
 wss.on('connection', (ws, req) => {
@@ -389,7 +430,8 @@ wss.on('connection', (ws, req) => {
   send(ws, {
     t: 'state',
     me: { ...selfProfile(me), status: live.presence.status },
-    friends: friendsOf(me).filter((f) => db.users[f]).map(publicProfile),
+    friends: friendsOf(me).filter((f) => db.users[f]).map((f) => publicProfile(f, me)),
+    groups: groupsOf(me).map((gid) => groupView(gid, me)),
   });
   flushQueue(me);
   if (!wasOnline || wasBg) broadcastPresence(me);
@@ -448,7 +490,7 @@ function handle(ws, me, m) {
       const inv = db.invites[m.token];
       if (!inv || inv.expires < Date.now() || !db.users[inv.from])
         return send(ws, { t: 'invite-info', reqId: m.reqId, error: 'Invito non valido o scaduto' });
-      send(ws, { t: 'invite-info', reqId: m.reqId, from: publicProfile(inv.from) });
+      send(ws, { t: 'invite-info', reqId: m.reqId, from: publicProfile(inv.from, me) });
       break;
     }
     case 'invite-accept': {
@@ -460,23 +502,42 @@ function handle(ws, me, m) {
       const key = pairKey(me, inv.from);
       if (!db.friendships.includes(key)) db.friendships.push(key);
       save();
-      send(ws, { t: 'invite-accepted', reqId: m.reqId, friend: publicProfile(inv.from) });
-      for (const s of online.get(me).sockets) if (s !== ws) send(s, { t: 'friend-added', friend: publicProfile(inv.from) });
-      sendTo(inv.from, { t: 'friend-added', friend: publicProfile(me) });
+      send(ws, { t: 'invite-accepted', reqId: m.reqId, friend: publicProfile(inv.from, me) });
+      for (const s of online.get(me).sockets) if (s !== ws) send(s, { t: 'friend-added', friend: publicProfile(inv.from, me) });
+      sendTo(inv.from, { t: 'friend-added', friend: publicProfile(me, inv.from) });
       break;
     }
     case 'friend-remove': {
       const key = pairKey(me, String(m.username));
       db.friendships = db.friendships.filter((p) => p !== key);
+      delete db.pqCts[`${me}>${m.username}`];
+      delete db.pqCts[`${m.username}>${me}`];
       save();
       sendTo(me, { t: 'friend-removed', username: m.username });
       sendTo(m.username, { t: 'friend-removed', username: me });
+      // Il proprietario di un gruppo distribuisce la chiave tramite le amicizie:
+      // se l'amicizia finisce, l'ex amico esce dai suoi gruppi.
+      for (const [gid, g] of Object.entries(db.groups)) {
+        if (g.owner === me && g.members.includes(m.username)) groupDrop(gid, m.username);
+        else if (g.owner === m.username && g.members.includes(me)) groupDrop(gid, me);
+      }
       break;
     }
     case 'signal': {
       // Segnali WebRTC: gia' cifrati e autenticati dai client, li inoltriamo e basta.
       if (!areFriends(me, m.to) || !str(m.data, 64 * 1024)) return;
       sendTo(m.to, { t: 'signal', from: me, data: m.data });
+      break;
+    }
+    case 'pq-ct': {
+      // Segreto ML-KEM incapsulato verso un amico, gia' sigillato dal client.
+      // Si deposita una volta sola: i client lo ricalcolano identico.
+      if (!areFriends(me, m.to) || !str(m.data, 4096)) return;
+      const k = `${me}>${m.to}`;
+      if (db.pqCts[k]) return;
+      db.pqCts[k] = m.data;
+      save();
+      sendTo(m.to, { t: 'pq-ct', from: me, data: m.data });
       break;
     }
     case 'relay': {
@@ -499,6 +560,75 @@ function handle(ws, me, m) {
       db.queue[me] = db.queue[me].filter((x) => !ids.has(x.id));
       if (!db.queue[me].length) delete db.queue[me];
       save();
+      break;
+    }
+    case 'group-create':
+    case 'group-update': {
+      // Solo il proprietario crea e cambia un gruppo: ogni modifica (membri, nome)
+      // porta una chiave nuova (epoch + 1) con le buste per ciascun membro.
+      const reply = (error) => send(ws, { t: 'group-done', reqId: m.reqId, gid: m.gid, error });
+      if (!GID_RE.test(String(m.gid)) || !Array.isArray(m.members) || !m.env || typeof m.env !== 'object') return reply('Richiesta non valida');
+      const g = db.groups[m.gid];
+      if (m.t === 'group-create') {
+        if (g) return reply('Gruppo già esistente');
+        if (Object.values(db.groups).filter((x) => x.owner === me).length >= MAX_GROUPS_PER_OWNER) return reply('Hai troppi gruppi');
+        if (m.epoch !== 1) return reply('Richiesta non valida');
+      } else {
+        if (!g || g.owner !== me) return reply('Solo chi ha creato il gruppo può modificarlo');
+        if (m.epoch !== g.epoch + 1) return reply('Il gruppo è cambiato nel frattempo, riprova');
+      }
+      const members = [...new Set(m.members.map(String))];
+      if (!members.includes(me) || members.length < 2 || members.length > MAX_GROUP_MEMBERS) return reply(`Un gruppo ha da 2 a ${MAX_GROUP_MEMBERS} persone`);
+      for (const u of members) {
+        if (u !== me && (!db.users[u] || !areFriends(me, u))) return reply(`${u} non è tra i tuoi amici`);
+        if (!str(m.env[u], 16 * 1024)) return reply('Manca la chiave per ' + u);
+      }
+      const before = g ? g.members : [];
+      const env = Object.fromEntries(members.map((u) => [u, m.env[u]]));
+      const ng = g || (db.groups[m.gid] = { owner: me, members, epoch: 0, env: {}, created: Date.now() });
+      ng.members = members;
+      ng.epoch = m.epoch;
+      ng.env[m.epoch] = env;
+      ng.rekey = false;
+      for (const e of Object.keys(ng.env)) if (Number(e) <= m.epoch - GROUP_EPOCHS_KEPT) delete ng.env[e];
+      save();
+      // prima lo stato del gruppo, poi la risposta: il client lo trova gia' pronto
+      for (const u of members) sendTo(u, { t: 'group', group: groupView(m.gid, u) });
+      for (const u of before) if (!members.includes(u)) sendTo(u, { t: 'group-removed', gid: m.gid });
+      reply();
+      break;
+    }
+    case 'group-leave': {
+      const g = db.groups[m.gid];
+      if (!g || !g.members.includes(me)) return;
+      if (g.owner === me) {
+        // il proprietario che esce chiude il gruppo per tutti
+        delete db.groups[m.gid];
+        save();
+        for (const u of g.members) sendTo(u, { t: 'group-removed', gid: m.gid, closed: true });
+      } else groupDrop(m.gid, me);
+      break;
+    }
+    case 'group-relay': {
+      // Messaggio di gruppo gia' cifrato con la chiave del gruppo: una copia nella
+      // coda di ogni altro membro, cancellata alla conferma di ricezione.
+      const g = db.groups[m.gid];
+      if (!g || !g.members.includes(me) || !str(m.id, 64) || !str(m.data, MAX_WS_PAYLOAD)) return;
+      const ts = Date.now();
+      let full = 0;
+      for (const u of g.members) {
+        if (u === me) continue;
+        const q = (db.queue[u] = db.queue[u] || []);
+        if (q.length >= MAX_QUEUE_PER_USER) {
+          full++;
+          continue;
+        }
+        const item = { id: m.id, from: me, gid: m.gid, data: m.data, ts };
+        q.push(item);
+        sendTo(u, { t: 'relay-batch', items: [item] });
+      }
+      save();
+      send(ws, { t: 'group-stored', id: m.id, full });
       break;
     }
     case 'ping':
@@ -546,6 +676,43 @@ function handle(ws, me, m) {
       break;
     }
   }
+}
+
+// ---------------------------------------------------------------- gruppi
+const GID_RE = /^[A-Za-z0-9_-]{16,32}$/;
+const groupsOf = (u) => Object.keys(db.groups).filter((gid) => db.groups[gid].members.includes(u));
+
+// Cio' che un membro vede di un gruppo: chi c'e' (serve per mostrare i nomi) e
+// le SUE buste. Il nome del gruppo e la chiave sono dentro le buste, cifrati.
+function groupView(gid, viewer) {
+  const g = db.groups[gid];
+  const env = {};
+  for (const [e, byMember] of Object.entries(g.env)) if (byMember[viewer]) env[e] = byMember[viewer];
+  return {
+    gid,
+    owner: g.owner,
+    epoch: g.epoch,
+    rekey: !!g.rekey,
+    members: g.members.filter((u) => db.users[u]).map((u) => ({ username: u, displayName: db.users[u].displayName })),
+    env,
+  };
+}
+
+// Un membro esce (o viene tolto per fine amicizia): da subito non riceve piu'
+// nulla; il proprietario, appena e' online, genera una chiave nuova (rekey).
+function groupDrop(gid, u) {
+  const g = db.groups[gid];
+  g.members = g.members.filter((x) => x !== u);
+  for (const byMember of Object.values(g.env)) delete byMember[u];
+  if (g.members.length < 2 || !g.members.includes(g.owner)) {
+    delete db.groups[gid];
+    for (const x of [...g.members, u]) sendTo(x, { t: 'group-removed', gid, closed: true });
+  } else {
+    g.rekey = true;
+    sendTo(u, { t: 'group-removed', gid });
+    for (const x of g.members) sendTo(x, { t: 'group', group: groupView(gid, x) });
+  }
+  save();
 }
 
 // ---------------------------------------------------------------- riunioni
