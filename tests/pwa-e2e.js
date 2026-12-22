@@ -26,11 +26,36 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
   '-addext', 'subjectAltName=DNS:localhost', '-addext', 'basicConstraints=critical,CA:FALSE',
   '-keyout', path.join(TMP, 'k.pem'), '-out', path.join(TMP, 'c.pem')], { stdio: 'ignore' });
 const pushes = [];
+// chiavi dell'iscrizione finta di Bob: servono per decifrare il contenuto delle push (RFC 8291)
+const uaKey = require('crypto').createECDH('prime256v1');
+uaKey.generateKeys();
+const uaAuth = require('crypto').randomBytes(16);
+function decryptPush(body) {
+  const c = require('crypto');
+  const salt = body.subarray(0, 16);
+  const idlen = body[20];
+  const as = body.subarray(21, 21 + idlen);
+  const ct = body.subarray(21 + idlen);
+  const shared = uaKey.computeSecret(as);
+  const ua = uaKey.getPublicKey();
+  const ikm = Buffer.from(c.hkdfSync('sha256', shared, uaAuth, Buffer.concat([Buffer.from('WebPush: info\0'), ua, as]), 32));
+  const key = Buffer.from(c.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+  const nonce = Buffer.from(c.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+  const d = c.createDecipheriv('aes-128-gcm', key, nonce);
+  d.setAuthTag(ct.subarray(ct.length - 16));
+  const plain = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+  return JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString());
+}
 https
   .createServer({ key: fs.readFileSync(path.join(TMP, 'k.pem')), cert: fs.readFileSync(path.join(TMP, 'c.pem')) }, (req, res) => {
-    req.resume();
+    const chunks = [];
+    req.on('data', (d) => chunks.push(d));
     req.on('end', () => {
-      pushes.push({ path: req.url, urgency: req.headers.urgency, ttl: req.headers.ttl, auth: !!req.headers.authorization, enc: req.headers['content-encoding'] });
+      let data = null;
+      try {
+        data = decryptPush(Buffer.concat(chunks));
+      } catch {}
+      pushes.push({ data, path: req.url, urgency: req.headers.urgency, ttl: req.headers.ttl, topic: req.headers.topic, auth: !!req.headers.authorization, enc: req.headers['content-encoding'] });
       res.writeHead(201);
       res.end();
     });
@@ -150,7 +175,7 @@ const setHidden = (page, hidden) =>
     ws.send(JSON.stringify({ t: 'visibility', hidden: true, bg: true }));
     ws.send(JSON.stringify({
       t: 'push-subscribe',
-      sub: { endpoint: `https://localhost:${PUSHP}/push/bob`, keys: { p256dh: require('crypto').createECDH('prime256v1').generateKeys('base64url'), auth: require('crypto').randomBytes(16).toString('base64url') } },
+      sub: { endpoint: `https://localhost:${PUSHP}/push/bob`, keys: { p256dh: uaKey.getPublicKey('base64url'), auth: uaAuth.toString('base64url') } },
     }));
     await sleep(300);
 
@@ -195,6 +220,33 @@ const setHidden = (page, hidden) =>
     await A.page.click('.call-controls >> text=Chiudi');
     log('chiamata ok');
 
+    // ---- messaggi di gruppo: notifica anche quando l'app e' nascosta
+    await A.page.click('#btn-group');
+    await A.page.fill('.modal-body input[placeholder="Nome del gruppo"]', 'Gita al lago');
+    await A.page.check('.modal-body input[value=bob]');
+    await A.page.click('.modal-body >> text=Crea gruppo');
+    const gchat = '.chat-window:has(.title:text-is("Gita al lago - Gruppo"))';
+    await A.page.waitForSelector(`${gchat} .link-state >> text=gruppo cifrato`);
+    await B.page.waitForSelector('.contact >> text=Gita al lago', { timeout: 15000 });
+    await setHidden(B.page, true);
+    await sleep(300);
+    const before = pushes.length;
+    await A.page.fill(`${gchat} textarea`, 'Si parte alle nove');
+    await A.page.keyboard.press('Enter');
+    await waitPush(before + 1, 'messaggio di gruppo con app nascosta');
+    if (!/^g-[0-9a-f]{20}$/.test(pushes[before].topic || '')) throw new Error('push di gruppo senza argomento del gruppo: ' + pushes[before].topic);
+    const gd = pushes[before].data || {};
+    if (gd.kind !== 'msg' || gd.from !== 'alice' || gd.to !== 'bob' || !/^[A-Za-z0-9_-]{24}$/.test(gd.group || '') || JSON.stringify(gd).includes('Gita'))
+      throw new Error('contenuto della push di gruppo sbagliato: ' + JSON.stringify(gd));
+    if (pushes[0].data?.group || pushes[0].data?.from !== 'alice') throw new Error('push a due con dati inattesi: ' + JSON.stringify(pushes[0].data));
+    // le reazioni non fanno notifica
+    await A.page.hover(`${gchat} .msg.out:has-text("Si parte")`);
+    await A.page.click(`${gchat} .msg.out:has-text("Si parte") .react-btn`);
+    await A.page.click('.react-picker >> text=👍');
+    await sleep(1500);
+    if (pushes.length !== before + 1) throw new Error('notifica per una reazione');
+    log('messaggio di gruppo: push arrivata (reazione no)');
+
     ws.close();
 
     // ---- il service worker trasforma la push in una notifica di sistema
@@ -215,6 +267,30 @@ const setHidden = (page, hidden) =>
     const notes = await pN.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => `${n.title}: ${n.body} [${n.tag}]`));
     log('notifica mostrata dal service worker:', JSON.stringify(notes));
     if (!notes.some((n) => n.startsWith('Alice: 📳'))) throw new Error('il service worker non ha mostrato la notifica');
+
+    // push di gruppo: il nome del gruppo (cifrato sul server) viene dall'archivio locale
+    const gid = 'AbCdEfGhIjKlMnOpQrStUvWx';
+    await pN.evaluate(
+      (gid) =>
+        new Promise((res, rej) => {
+          const r = indexedDB.open('trillo-carla', 1);
+          r.onupgradeneeded = () => r.result.createObjectStore('kv');
+          r.onsuccess = () => {
+            const tx = r.result.transaction('kv', 'readwrite');
+            tx.objectStore('kv').put({ ['g:' + gid]: 'Calcetto del giovedì' }, 'convNames');
+            tx.oncomplete = () => (r.result.close(), res());
+          };
+          r.onerror = () => rej(r.error);
+        }),
+      gid
+    );
+    await pN.goto('about:blank');
+    await c2.send('ServiceWorker.deliverPushMessage', { origin: `http://localhost:${PROXY}`, registrationId: reg.registrationId, data: JSON.stringify({ kind: 'msg', from: 'alice', name: 'Alice', group: gid, to: 'carla' }) });
+    await sleep(800);
+    await pN.goto(BASE);
+    const gnotes = await pN.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => `${n.title}: ${n.body} [${n.tag}] ${n.data.from}`));
+    log('notifica di gruppo:', JSON.stringify(gnotes));
+    if (!gnotes.includes(`👪 Calcetto del giovedì: Alice ha scritto nel gruppo [trillo-g-${gid}] g:${gid}`)) throw new Error('notifica di gruppo sbagliata');
     log('TUTTO OK');
   } finally {
     await browser.close();

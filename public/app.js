@@ -107,7 +107,8 @@ async function boot() {
 }
 
 function parseInvite() {
-  const c = location.hash.match(/^#chat=([a-z0-9._-]{3,32})$/);
+  // "#chat=utente" o "#chat=g:gruppo" (dalle notifiche)
+  const c = location.hash.replace(/%3A/i, ':').match(/^#chat=(g:[A-Za-z0-9_-]{16,32}|[a-z0-9._-]{3,32})$/);
   if (c || location.hash === '#meet') {
     S.pendingHash = c ? { chat: c[1] } : { meet: true };
     history.replaceState(null, '', location.pathname);
@@ -1963,7 +1964,9 @@ async function sendGroupMessage(g, msg, obj) {
     return systemMessage(g, 'La chiave del gruppo non è ancora arrivata: riprova tra poco.');
   }
   const data = await C.sealGroup(key, g.gid, epoch, me(), obj);
-  if (!wsSend({ t: 'group-relay', gid: g.gid, id: obj.id, data })) await setStatus(msg, 'failed');
+  // notify: il server avvisa con una notifica push chi non ha l'app davanti
+  const notify = obj.k === 'voice' ? 'voice' : 'msg';
+  if (!wsSend({ t: 'group-relay', gid: g.gid, id: obj.id, data, notify })) await setStatus(msg, 'failed');
 }
 
 async function sendGroupFile(g, file) {
@@ -2623,7 +2626,7 @@ function handlePendingHash() {
   if (!p || !S.initialSync || S.stopped) return;
   S.pendingHash = null;
   if (p.meet) return $('#btn-meet').click();
-  const f = S.friends.get(p.chat);
+  const f = p.chat.startsWith('g:') ? S.groups.get(p.chat.slice(2)) : S.friends.get(p.chat);
   if (f) openChat(f);
 }
 

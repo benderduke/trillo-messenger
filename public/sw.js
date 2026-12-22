@@ -1,6 +1,6 @@
 // Service worker di Trillo: rende l'app installabile, la apre anche con rete instabile
 // e mostra le notifiche push (messaggi, trilli, chiamate) quando l'app non e' in primo piano.
-const CACHE = 'trillo-v5';
+const CACHE = 'trillo-v6';
 const BASE = new URL('./', self.registration.scope).pathname; // "/" oppure "/trillo/"
 const SHELL = ['', 'index.html', 'styles.css', 'app.js', 'crypto.js', 'vendor/noble-pq.js', 'db.js', 'peer.js', 'sounds.js', 'wakelock.js', 'whiteboard.js',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'icon-180.png', 'badge-72.png',
@@ -55,27 +55,59 @@ self.addEventListener('push', (e) => {
   } catch {}
   const kind = TEXT[d.kind] ? d.kind : 'msg';
   const ringing = kind === 'call' || kind === 'video';
-  const title = d.name || d.from || 'Trillo';
+  const group = typeof d.group === 'string' && /^[A-Za-z0-9_-]{16,32}$/.test(d.group) ? d.group : null;
   e.waitUntil(
     (async () => {
       // se una finestra di Trillo e' gia' davanti agli occhi, ci pensa l'app
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       if (wins.some((w) => w.visibilityState === 'visible' && w.focused)) return;
       if (self.navigator.setAppBadge) self.navigator.setAppBadge().catch(() => {});
+      let title = d.name || d.from || 'Trillo';
+      let body = TEXT[kind];
+      if (group) {
+        // il nome del gruppo e' cifrato: il server non lo conosce, lo leggiamo dall'archivio locale
+        title = '👪 ' + ((await groupName(d.to, group)) || 'Gruppo');
+        body = `${d.name || d.from || 'Qualcuno'} ${kind === 'voice' ? 'ha mandato un messaggio vocale' : 'ha scritto'} nel gruppo`;
+      }
       await self.registration.showNotification(title, {
-        body: TEXT[kind],
+        body,
         icon: BASE + 'icon-192.png',
         badge: BASE + 'badge-72.png',
-        tag: (ringing ? 'trillo-call-' : 'trillo-') + (d.from || ''),
+        tag: group ? 'trillo-g-' + group : (ringing ? 'trillo-call-' : 'trillo-') + (d.from || ''),
         renotify: true,
         requireInteraction: ringing,
         vibrate: ringing ? [600, 300, 600, 300, 600, 300, 600] : kind === 'nudge' ? [100, 50, 100, 50, 200] : [120],
         timestamp: d.ts || Date.now(),
-        data: { from: d.from || '', kind },
+        data: { from: group ? 'g:' + group : d.from || '', kind },
       });
     })()
   );
 });
+
+// Nome di un gruppo dall'archivio IndexedDB del destinatario (chiave "convNames").
+function groupName(user, gid) {
+  if (typeof user !== 'string' || !/^[a-z0-9._-]{3,32}$/.test(user)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const r = indexedDB.open('trillo-' + user);
+    r.onupgradeneeded = () => r.transaction.abort(); // archivio inesistente: non lo creiamo
+    r.onerror = () => resolve(null);
+    r.onsuccess = () => {
+      const db = r.result;
+      try {
+        const g = db.transaction('kv').objectStore('kv').get('convNames');
+        g.onsuccess = () => {
+          db.close();
+          const n = g.result && g.result['g:' + gid];
+          resolve(typeof n === 'string' ? n.slice(0, 64) : null);
+        };
+        g.onerror = () => (db.close(), resolve(null));
+      } catch {
+        db.close();
+        resolve(null);
+      }
+    };
+  });
+}
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();

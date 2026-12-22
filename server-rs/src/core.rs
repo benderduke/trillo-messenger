@@ -282,25 +282,38 @@ impl Core {
 
     // ------------------------------------------------------------ notifiche
     /// Prepara la notifica solo se nessuna finestra dell'utente e' visibile in questo momento.
-    fn push_if_away(&mut self, to: &str, from: &str, kind: &str) -> bool {
+    /// `group`: id del gruppo per i messaggi di gruppo. Il nome del gruppo e' cifrato:
+    /// il service worker lo legge dall'archivio locale del destinatario.
+    fn push_if_away(&mut self, to: &str, from: &str, kind: &str, group: Option<&str>) -> bool {
         if !PUSH_KINDS.contains(&kind) || self.online.get(to).is_some_and(|l| l.socks.values().any(|s| !s.hidden)) {
             return false;
         }
         let Some(subs) = self.db.push.get(to).filter(|s| !s.is_empty()) else { return false };
         let now = now_ms();
         let call = kind == "call" || kind == "video";
-        let last = self.last_push.entry(format!("{from}>{to}:{kind}")).or_insert(0);
+        let key = match group {
+            Some(g) => format!("g:{g}>{to}:{kind}"),
+            None => format!("{from}>{to}:{kind}"),
+        };
+        let last = self.last_push.entry(key).or_insert(0);
         if !call && now - *last < 2000 {
             return true;
         }
         *last = now;
         let name = self.db.users.get(from).map_or(from, |u| &u.display_name);
-        let payload = json!({ "kind": kind, "from": from, "name": name, "ts": now }).to_string();
+        let mut payload = json!({ "kind": kind, "from": from, "name": name, "ts": now });
+        if let Some(g) = group {
+            payload["group"] = json!(g);
+            payload["to"] = json!(to);
+        }
+        let payload = payload.to_string();
         let urgent = call || kind == "nudge";
         // stesso argomento per i messaggi della stessa persona: la notifica nuova sostituisce la vecchia
+        // (per i gruppi: dello stesso gruppo)
         let topic = (kind == "msg").then(|| {
-            let hash = Sha256::digest(from.as_bytes());
-            hash[..10].iter().fold(String::from("m-"), |s, b| s + &format!("{b:02x}"))
+            let (prefix, id) = group.map_or(("m-", from), |g| ("g-", g));
+            let hash = Sha256::digest(id.as_bytes());
+            hash[..10].iter().fold(String::from(prefix), |s, b| s + &format!("{b:02x}"))
         });
         self.jobs.extend(subs.iter().map(|sub| Job {
             to: to.to_owned(),
@@ -444,7 +457,7 @@ impl Core {
                 }
                 tx.send(&stored);
                 if let Some(kind) = m.get("notify").and_then(Value::as_str) {
-                    self.push_if_away(to, me, kind);
+                    self.push_if_away(to, me, kind, None);
                 }
             }
             "relay-ack" => {
@@ -459,13 +472,13 @@ impl Core {
             "notify" => {
                 // il messaggio e' andato in P2P: se l'amico non sta guardando l'app, una notifica
                 let to = friend(self)?;
-                self.push_if_away(to, me, m.get("kind")?.as_str()?);
+                self.push_if_away(to, me, m.get("kind")?.as_str()?, None);
             }
             "ring" => {
                 // chiamata verso un amico con l'app in background: la notifica lo fa "squillare"
                 let to = friend(self)?;
                 let video = m.get("video").and_then(Value::as_bool).unwrap_or(false);
-                let pushed = self.push_if_away(to, me, if video { "video" } else { "call" });
+                let pushed = self.push_if_away(to, me, if video { "video" } else { "call" }, None);
                 tx.send(&reply(m, json!({ "t": "ring-result", "pushed": pushed })));
             }
             "push-subscribe" => return self.subscribe(me, m),
@@ -505,6 +518,12 @@ impl Core {
                     ts: now_ms(),
                 };
                 let full = to.iter().filter(|u| !self.enqueue(u, item.clone())).count();
+                // chi non ha l'app davanti riceve una notifica (solo "chi" e "in quale gruppo")
+                if let Some(kind) = m.get("notify").and_then(Value::as_str).filter(|k| matches!(*k, "msg" | "voice")) {
+                    for u in &to {
+                        self.push_if_away(u, me, kind, Some(gid));
+                    }
+                }
                 tx.send(&json!({ "t": "group-stored", "id": item.id, "full": full }));
             }
             _ => {}

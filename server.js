@@ -87,21 +87,23 @@ function validSub(sub) {
 }
 
 // Manda la notifica solo se nessuna finestra dell'utente e' visibile in questo momento.
-function pushIfAway(to, from, kind) {
+// group: id del gruppo per i messaggi di gruppo (il nome del gruppo e' cifrato: il
+// service worker lo legge dall'archivio locale del destinatario).
+function pushIfAway(to, from, kind, group) {
   if (!PUSH_KINDS.includes(kind)) return false;
   const live = online.get(to);
   if (live && [...live.sockets].some((s) => !s.hidden)) return false;
   const subs = db.push[to];
   if (!subs || !subs.length) return false;
-  const k = `${from}>${to}:${kind}`;
+  const k = group ? `g:${group}>${to}:${kind}` : `${from}>${to}:${kind}`;
   const now = Date.now();
   if (kind !== 'call' && kind !== 'video' && now - (lastPush.get(k) || 0) < 2000) return true;
   lastPush.set(k, now);
-  const payload = JSON.stringify({ kind, from, name: db.users[from] ? db.users[from].displayName : from, ts: now });
+  const payload = JSON.stringify({ kind, from, name: db.users[from] ? db.users[from].displayName : from, ts: now, ...(group ? { group, to } : {}) });
   const urgent = kind === 'call' || kind === 'video' || kind === 'nudge';
   for (const sub of subs.slice()) {
     webpush
-      .sendNotification(sub, payload, { TTL: urgent ? 60 : 24 * 3600, urgency: urgent ? 'high' : 'normal', topic: kind === 'msg' ? 'm-' + crypto.createHash('sha256').update(from).digest('hex').slice(0, 20) : undefined })
+      .sendNotification(sub, payload, { TTL: urgent ? 60 : 24 * 3600, urgency: urgent ? 'high' : 'normal', topic: kind === 'msg' ? (group ? 'g-' : 'm-') + crypto.createHash('sha256').update(group || from).digest('hex').slice(0, 20) : undefined })
       .catch((e) => {
         if (e.statusCode === 404 || e.statusCode === 410) {
           db.push[to] = (db.push[to] || []).filter((x) => x.endpoint !== sub.endpoint);
@@ -626,6 +628,8 @@ function handle(ws, me, m) {
         const item = { id: m.id, from: me, gid: m.gid, data: m.data, ts };
         q.push(item);
         sendTo(u, { t: 'relay-batch', items: [item] });
+        // chi non ha l'app davanti riceve una notifica (solo "chi" e "in quale gruppo")
+        if (m.notify === 'msg' || m.notify === 'voice') pushIfAway(u, me, m.notify, m.gid);
       }
       save();
       send(ws, { t: 'group-stored', id: m.id, full });
