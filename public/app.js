@@ -52,6 +52,9 @@ const S = {
   pendingHash: null, // "#chat=utente" o "#meet" da gestire dopo il primo collegamento
 };
 const me = () => S.session.username;
+// Identifica questa istanza dell'app: lo stesso utente puo' essere online su piu' dispositivi.
+const DEVICE = crypto.randomUUID();
+const MAX_DEVICES = 8; // collegamenti contemporanei con uno stesso amico
 
 // ======================================================================= avvio
 boot();
@@ -127,7 +130,7 @@ function setupTabGuard() {
     try {
       S.ws && S.ws.close();
     } catch {}
-    for (const f of S.friends.values()) f.link && f.link.close();
+    for (const f of S.friends.values()) closeLinks(f);
     modal('Trillo è aperto altrove', (body, close) => {
       body.append(h('p', { text: 'Hai aperto Trillo in un\'altra scheda o finestra. Qui è stato messo in pausa.' }));
       body.append(h('div', { class: 'actions' }, h('button', { class: 'btn primary', text: 'Usa qui', onclick: () => location.reload() })));
@@ -233,7 +236,7 @@ async function logout(wipe) {
     S.ws && S.ws.close();
   } catch {}
   if (S.call) endCall(true, 'ended');
-  for (const f of S.friends.values()) f.link && f.link.close();
+  for (const f of S.friends.values()) closeLinks(f);
   const u = S.session.username;
   if (wipe) {
     S.store.db.close();
@@ -324,7 +327,7 @@ async function onServer(m) {
       if (wanted && wanted !== m.me.status) wsSend({ t: 'presence', status: wanted });
       const names = new Set(m.friends.map((f) => f.username));
       for (const [u, f] of S.friends) if (!names.has(u)) removeFriendLocal(f);
-      for (const p of m.friends) await upsertFriend(p, { quiet: true });
+      for (const p of m.friends) await upsertFriend(p, { quiet: true, greet: true });
       S.initialSync = true;
       renderContacts();
       if (S.invite) processInvite();
@@ -375,7 +378,7 @@ async function onServer(m) {
     }
     case 'relay-rejected': {
       const msg = await S.store.getMessage(m.id);
-      if (msg) setStatus(msg, 'failed');
+      if (msg && msg.status === 'sending') setStatus(msg, 'failed');
       break;
     }
   }
@@ -467,11 +470,12 @@ function showMenu() {
 }
 
 // ======================================================================= amici
-async function upsertFriend(p, { quiet = false } = {}) {
+async function upsertFriend(p, { quiet = false, greet = false } = {}) {
   let f = S.friends.get(p.username);
   const wasOnline = f ? f.profile.online : false;
+  const wasBg = f ? f.profile.bg : false;
   if (!f) {
-    f = { profile: p, unread: 0, link: null, frags: new Map(), outgoing: new Map(), incoming: new Map(), lastNudge: 0 };
+    f = { profile: p, unread: 0, links: new Map(), devices: new Set(), retries: new Map(), signals: Promise.resolve(), frags: new Map(), outgoing: new Map(), incoming: new Map(), lastNudge: 0 };
     S.friends.set(p.username, f);
     f.key = await C.deriveFriendKey(S.session.privateKey, me(), p.publicKey, p.username);
     await checkPin(f);
@@ -483,9 +487,9 @@ async function upsertFriend(p, { quiet = false } = {}) {
     }
     f.profile = p;
   }
-  if (p.online && !p.bg && !f.link && !S.stopped && !S.bg) ensureLink(f);
+  if (p.online && !p.bg && (greet || !wasOnline || wasBg)) sayHello(f);
   // amico offline o con l'app in background sul telefono: si passa dal server (con notifica push)
-  if ((!p.online || p.bg) && f.link && !(S.call && S.call.f === f)) f.link.close();
+  if ((!p.online || p.bg) && !(S.call && S.call.f === f)) closeLinks(f);
   if (!quiet && p.online && !wasOnline && S.initialSync) {
     sounds.play('online');
     toast(p.displayName, 'è appena entrato in linea', () => openChat(f));
@@ -511,8 +515,8 @@ async function checkPin(f, verified = false) {
 
 function removeFriendLocal(f) {
   if (S.call && S.call.f === f) endCall(false, 'ended');
-  f.link && f.link.close();
   S.friends.delete(f.profile.username);
+  closeLinks(f);
   const chat = S.chats.get(f.profile.username);
   if (chat) closeChat(chat);
 }
@@ -655,111 +659,196 @@ async function processInvite() {
 }
 
 // ======================================================================= P2P
-function ensureLink(f) {
+// Un amico puo' essere online su piu' dispositivi, e il server inoltra ogni segnale a
+// tutti: teniamo quindi un collegamento per ciascun dispositivo (f.links), e i segnali
+// dicono da quale dispositivo arrivano e a quale sono diretti.
+//
+// Si comincia con un "hello" a tutti i dispositivi dell'amico. A fare l'offerta e' sempre
+// lo stesso lato (isOfferer): l'altro, a un hello, risponde con il proprio. Un collegamento
+// nasce solo da un segnale ricevuto, quindi verso un dispositivo sparito non si riprova.
+const isOfferer = (f) => me() < f.profile.username;
+const openLinks = (f) => [...f.links.values()].filter((l) => l.isOpen);
+const isDirect = (f) => openLinks(f).length > 0;
+
+function sayHello(f, to) {
+  if (!S.stopped && !S.bg) sendSignal(f, { hello: true, have: [...f.links.keys()], to });
+}
+
+function createLink(f, device) {
   const link = new PeerLink({
-    polite: me() > f.profile.username,
+    polite: !isOfferer(f),
+    passive: !isOfferer(f),
     iceServers: S.iceServers,
-    sendSignal: (payload) => sendSignal(f, payload),
+    sendSignal: (payload) => sendSignal(f, { ...payload, to: device, toSid: link.remoteSid }),
   });
-  f.link = link;
+  link.device = device;
+  f.links.set(device, link);
   link.addEventListener('open', () => {
+    f.retries.delete(device);
     updateChatHeader(f);
   });
   link.addEventListener('close', () => {
-    if (f.link === link) f.link = null;
+    // close() e la chiusura del canale possono avvisare entrambi: conta la prima volta
+    if (f.links.get(device) !== link) return;
+    f.links.delete(device);
     if (!link.closed) link.close();
-    if (S.call && S.call.f === f && S.call.link === link) endCall(false, 'lost');
-    for (const [, t] of f.incoming) failTransfer(t.msgId);
-    for (const [id] of f.outgoing) failTransfer(id);
-    f.incoming.clear();
-    f.outgoing.clear();
+    onLinkLost(f, link);
     updateChatHeader(f);
-    const again = () => !f.link && f.profile.online && !f.profile.bg && !S.bg && !S.stopped && S.friends.has(f.profile.username);
-    if (again()) setTimeout(() => again() && ensureLink(f), 3000);
+    retryLater(f, device);
   });
   link.addEventListener('state', (e) => {
     if (e.detail === 'failed') link.close();
     updateChatHeader(f);
   });
   link.addEventListener('stuck', () => link.close());
-  link.addEventListener('message', (e) => onWire(f, e.detail));
-  link.addEventListener('chunk', (e) => onChunk(f, e.detail));
-  link.addEventListener('track', (e) => onTrack(f, e.detail));
+  link.addEventListener('message', (e) => onWire(f, e.detail, link));
+  link.addEventListener('chunk', (e) => onChunk(f, e.detail, link));
+  link.addEventListener('track', (e) => onTrack(f, e.detail, link));
   return link;
 }
 
-async function sendSignal(f, payload) {
-  const data = await C.seal(f.key, payload, `sig:${me()}>${f.profile.username}`);
-  wsSend({ t: 'signal', to: f.profile.username, data });
+// Chiude un collegamento per sostituirlo o perche' l'amico non c'e' piu': niente nuovi tentativi.
+function dropLink(f, link) {
+  f.links.delete(link.device);
+  link.close();
+  onLinkLost(f, link);
+}
+function closeLinks(f) {
+  for (const link of [...f.links.values()]) dropLink(f, link);
+  f.devices.clear();
+  f.retries.clear();
+  updateChatHeader(f);
+}
+
+function onLinkLost(f, link) {
+  const call = S.call;
+  if (call && call.f === f && (call.link ? call.link === link : !isDirect(f))) endCall(false, 'lost');
+  for (const [id, t] of f.incoming) {
+    if (t.link ? t.link !== link : isDirect(f)) continue;
+    f.incoming.delete(id);
+    failTransfer(t.msgId);
+  }
+  for (const [id, out] of f.outgoing) {
+    if (isDirect(f) && out.link !== link) continue;
+    out.settled = true;
+    if (!isDirect(f)) f.outgoing.delete(id);
+    failTransfer(out.msgId);
+  }
+}
+
+// Collegamento perso o mai riuscito: chiediamo a quel dispositivo se c'e' ancora, con
+// attese crescenti (3 s, 6 s, ... fino a circa 3 minuti). Se non c'e', nessuno risponde.
+function retryLater(f, device) {
+  const n = f.retries.get(device) || 0;
+  f.retries.set(device, n + 1);
+  setTimeout(() => {
+    if (S.friends.get(f.profile.username) !== f || !f.retries.has(device) || f.links.has(device) || f.profile.bg) return;
+    f.devices.delete(device); // torna nell'elenco appena si fa vivo
+    sayHello(f, device);
+  }, 3000 * 2 ** Math.min(n, 6));
+}
+
+// Un segnale alla volta: la cifratura e' asincrona ma l'ordine di partenza conta.
+function sendSignal(f, payload) {
+  f.signals = f.signals
+    .then(async () => {
+      const data = await C.seal(f.key, { ...payload, dev: DEVICE }, `sig:${me()}>${f.profile.username}`);
+      wsSend({ t: 'signal', to: f.profile.username, data });
+    })
+    .catch((e) => console.warn('invio segnale', e));
+  return f.signals;
 }
 
 async function onSignal(from, data) {
   const f = S.friends.get(from);
   if (!f || S.stopped || S.bg) return;
-  let payload;
+  let p;
   try {
-    payload = await C.open(f.key, data, `sig:${from}>${me()}`);
+    p = await C.open(f.key, data, `sig:${from}>${me()}`);
   } catch {
     return console.warn('segnale non autentico scartato');
   }
-  if (f.link && f.link.remoteSid && payload.sid !== f.link.remoteSid) {
-    // L'amico ha riaperto l'app: ricominciamo da capo.
-    const old = f.link;
-    f.link = null;
-    old.close();
+  if (typeof p.dev !== 'string' || (p.to && p.to !== DEVICE)) return;
+  let link = f.links.get(p.dev);
+  if (!link && f.links.size >= MAX_DEVICES) return;
+
+  if (p.hello) {
+    f.devices.add(p.dev);
+    // Per noi e' aperto ma l'altro lato non ce l'ha piu': va rifatto.
+    if (link && link.isOpen && !(p.have || []).includes(DEVICE)) {
+      dropLink(f, link);
+      link = null;
+    }
+    if (link) return;
+    if (isOfferer(f)) createLink(f, p.dev);
+    else sayHello(f, p.dev);
+    return;
   }
-  if (!f.link) ensureLink(f);
-  f.link.handleSignal(payload);
+
+  const firstOffer = !p.toSid && p.description && p.description.type === 'offer';
+  if (firstOffer && !isOfferer(f) && (!link || link.remoteSid !== p.sid)) {
+    if (link) dropLink(f, link);
+    link = createLink(f, p.dev);
+    f.devices.add(p.dev);
+  }
+  // Residui di un collegamento precedente: ignorati.
+  if (!link || (p.toSid && p.toSid !== link.sid) || (link.remoteSid && link.remoteSid !== p.sid)) return;
+  link.remoteSid = p.sid;
+  link.handleSignal(p);
 }
 
 const FRAG = 60000;
-function sendWire(f, sealed) {
-  if (sealed.length <= FRAG) return f.link.send(JSON.stringify({ s: sealed }));
+function sendWire(link, sealed) {
+  if (sealed.length <= FRAG) return link.send(JSON.stringify({ s: sealed }));
   const id = C.randomId();
   const n = Math.ceil(sealed.length / FRAG);
-  for (let i = 0; i < n; i++) f.link.send(JSON.stringify({ fr: id, i, n, d: sealed.slice(i * FRAG, (i + 1) * FRAG) }));
+  for (let i = 0; i < n; i++) link.send(JSON.stringify({ fr: id, i, n, d: sealed.slice(i * FRAG, (i + 1) * FRAG) }));
   return true;
 }
 
-function onWire(f, str) {
+function onWire(f, str, link) {
   let w;
   try {
     w = JSON.parse(str);
   } catch {
     return;
   }
-  if (w.s) return onIncoming(f.profile.username, w.s, 'p2p');
+  if (w.s) return onIncoming(f.profile.username, w.s, 'p2p', link);
   if (w.fr) {
     let parts = f.frags.get(w.fr);
     if (!parts) f.frags.set(w.fr, (parts = []));
     parts[w.i] = w.d;
     if (parts.filter(Boolean).length === w.n) {
       f.frags.delete(w.fr);
-      onIncoming(f.profile.username, parts.join(''), 'p2p');
+      onIncoming(f.profile.username, parts.join(''), 'p2p', link);
     }
   }
 }
 
-// Invia un oggetto cifrato: diretto se c'e' il canale P2P, altrimenti tramite la
-// coda del server (solo se consentito). Restituisce 'p2p', 'relay' o false.
 // Tipi di messaggio per cui chi riceve, se non ha l'app davanti, riceve una notifica push.
 // Al server arriva solo il tipo (messaggio, trillo, ...), mai il contenuto.
 const PUSH_KIND = { msg: 'msg', nudge: 'nudge', voice: 'voice', 'meet-invite': 'meet' };
 
-async function sendPayload(f, obj, { p2pOnly = false } = {}) {
+// Invia un oggetto cifrato: diretto a tutti i dispositivi collegati in P2P (o solo a
+// "link"), e tramite la coda del server (se consentito) quando non ce n'e' nessuno o
+// qualcuno non e' raggiungibile in diretta. I doppioni li scarta chi riceve, dall'id.
+// Restituisce 'p2p', 'relay' o false.
+async function sendPayload(f, obj, { p2pOnly = false, link = null } = {}) {
   const sealed = await C.seal(f.key, obj, `${me()}>${f.profile.username}`);
   const notify = PUSH_KIND[obj.k];
-  if (f.link && f.link.isOpen) {
-    sendWire(f, sealed);
+  const links = link ? [link].filter((l) => l.isOpen) : openLinks(f);
+  for (const l of links) sendWire(l, sealed);
+  const direct = links.length > 0;
+  if (p2pOnly) return direct && 'p2p';
+  if (direct && [...f.devices].every((d) => f.links.get(d)?.isOpen)) {
     if (notify) wsSend({ t: 'notify', to: f.profile.username, kind: notify });
     return 'p2p';
   }
-  if (p2pOnly) return false;
-  if (wsSend({ t: 'relay', to: f.profile.username, id: obj.id || C.randomId(), data: sealed, notify })) return 'relay';
-  return false;
+  const relayed = wsSend({ t: 'relay', to: f.profile.username, id: obj.id || C.randomId(), data: sealed, notify });
+  return direct ? 'p2p' : relayed && 'relay';
 }
 
-async function onIncoming(from, sealed, via) {
+async function onIncoming(from, sealed, via, link) {
   const f = S.friends.get(from);
   if (!f) return;
   let p;
@@ -798,17 +887,19 @@ async function onIncoming(from, sealed, via) {
     }
     case 'file-accept': {
       const out = f.outgoing.get(p.id);
-      if (out) sendFileData(f, out);
+      if (out && link) sendFileData(f, out, link);
       break;
     }
     case 'file-reject': {
-      f.outgoing.delete(p.id);
+      // resta disponibile: puo' ancora accettarlo da un altro dispositivo
+      const out = f.outgoing.get(p.id);
+      if (out && !out.link) out.settled = true;
       const msg = await S.store.getMessage(p.id);
-      if (msg) setStatus(msg, 'rejected');
+      if (msg && msg.status === 'offered') setStatus(msg, 'rejected');
       break;
     }
     case 'call':
-      onCallSignal(f, p);
+      if (link) onCallSignal(f, p, link);
       break;
     case 'meet-invite': {
       if (!validMeetUrl(p.url)) return;
@@ -901,7 +992,7 @@ async function sendVoice(f, blob, duration) {
 }
 
 async function offerFile(f, file) {
-  if (!f.link || !f.link.isOpen) return systemMessage(f, `I file viaggiano solo in diretta: ${f.profile.displayName} deve essere online.`);
+  if (!isDirect(f)) return systemMessage(f, `I file viaggiano solo in diretta: ${f.profile.displayName} deve essere online.`);
   if (file.size > MAX_FILE) return systemMessage(f, `“${file.name}” è troppo grande (massimo 500 MB).`);
   if (!file.size) return;
   const transfer = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -912,29 +1003,33 @@ async function offerFile(f, file) {
   await sendPayload(f, { k: 'file-offer', id: msg.id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, transfer }, { p2pOnly: true });
 }
 
-async function sendFileData(f, out) {
+// Ogni dispositivo dell'amico puo' accettare il file: lo mandiamo a chi l'ha chiesto.
+async function sendFileData(f, out, link) {
   const msg = await S.store.getMessage(out.msgId);
   if (!msg) return;
-  await setStatus(msg, 'sending');
+  out.link = link;
+  out.settled = false;
+  if (msg.status !== 'done') await setStatus(msg, 'sending');
   let last = 0;
   try {
-    await f.link.sendFile(out.transfer, out.file, (p) => {
+    await link.sendFile(out.transfer, out.file, (p) => {
       if (p - last > 0.01 || p === 1) {
         last = p;
         S.progress.set(msg.id, p);
         refreshProgress(msg.id);
       }
     });
-    f.outgoing.delete(out.msgId);
+    out.settled = true;
     S.progress.delete(msg.id);
     await setStatus(msg, 'done');
   } catch {
+    out.settled = true;
     failTransfer(msg.id);
   }
 }
 
 async function acceptFile(f, msg) {
-  if (!f.link || !f.link.isOpen) return setStatus(msg, 'failed');
+  if (!isDirect(f)) return setStatus(msg, 'failed');
   f.incoming.set(msg.transfer, { msgId: msg.id, size: msg.size, chunks: [], received: 0, last: 0 });
   await setStatus(msg, 'receiving');
   await sendPayload(f, { k: 'file-accept', id: msg.id }, { p2pOnly: true });
@@ -945,9 +1040,10 @@ async function rejectFile(f, msg) {
   await sendPayload(f, { k: 'file-reject', id: msg.id }, { p2pOnly: true });
 }
 
-async function onChunk(f, { transfer, data }) {
+async function onChunk(f, { transfer, data }, link) {
   const t = f.incoming.get(transfer);
   if (!t) return;
+  t.link = link;
   t.chunks.push(data);
   t.received += data.byteLength;
   const p = t.received / t.size;
@@ -1140,7 +1236,7 @@ function updateChatHeader(f) {
   const av = $('.avatar', el);
   paintAvatar(av, p.username, p.displayName);
   av.dataset.status = p.status;
-  const direct = f.link && f.link.isOpen;
+  const direct = isDirect(f);
   const ls = $('.link-state', el);
   ls.textContent = direct ? '🔒 diretto P2P' : p.online && p.bg ? '🔒 app in background: via server, con notifica' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda';
   ls.className = 'link-state' + (direct ? ' p2p' : '');
@@ -1315,13 +1411,14 @@ async function getMedia(video) {
 
 async function startCall(f, video) {
   if (S.call) return toast('Chiamata', 'Hai già una chiamata in corso');
-  if ((!f.link || !f.link.isOpen) && f.profile.online && f.profile.bg) {
+  if (!isDirect(f) && f.profile.online && f.profile.bg) {
     if (!(await ringAndWait(f, video))) return;
     if (S.call) return toast('Chiamata', 'Hai già una chiamata in corso');
   }
-  if (!f.link || !f.link.isOpen) return systemMessage(f, `${f.profile.displayName} deve essere online per una chiamata.`);
+  if (!isDirect(f)) return systemMessage(f, `${f.profile.displayName} deve essere online per una chiamata.`);
   const chat = openChat(f);
-  const call = (S.call = { f, chat, link: f.link, id: C.randomId(), video, dir: 'out', phase: 'ringing', local: null });
+  // squillano tutti i dispositivi dell'amico: link si sa solo quando uno risponde
+  const call = (S.call = { f, chat, link: null, id: C.randomId(), video, dir: 'out', phase: 'ringing', local: null });
   showCallArea(call, 'Avvio...');
   try {
     call.local = await getMedia(video);
@@ -1359,7 +1456,7 @@ async function ringAndWait(f, video) {
     sounds.play('ring');
     const until = Date.now() + 45000;
     while (Date.now() < until && !S.stopped) {
-      if (f.link && f.link.isOpen) return true;
+      if (isDirect(f)) return true;
       await new Promise((ok) => setTimeout(ok, 500));
     }
     await systemMessage(f, `${f.profile.displayName} non ha aperto l'app in tempo.`);
@@ -1369,28 +1466,46 @@ async function ringAndWait(f, video) {
   }
 }
 
-function onCallSignal(f, p) {
+function onCallSignal(f, p, link) {
   const call = S.call;
+  const reply = (action) => sendPayload(f, { k: 'call', action, callId: p.callId }, { p2pOnly: true, link });
   if (p.action === 'invite') {
-    if (call) return sendPayload(f, { k: 'call', action: 'busy', callId: p.callId }, { p2pOnly: true });
+    if (call) return reply('busy');
     const chat = openChat(f);
-    const c = (S.call = { f, chat, link: f.link, id: p.callId, video: !!p.video, dir: 'in', phase: 'ringing', local: null });
+    const c = (S.call = { f, chat, link, id: p.callId, video: !!p.video, dir: 'in', phase: 'ringing', local: null });
     showCallArea(c, `${f.profile.displayName} ti sta chiamando${p.video ? ' (video)' : ''}...`);
     startRinging(c);
     c.timeout = setTimeout(() => S.call === c && c.phase === 'ringing' && endCall(false, 'missed'), 50000);
     if (document.hidden) notify(f.profile.displayName, p.video ? '📹 Videochiamata in arrivo' : '📞 Chiamata in arrivo', f);
     return;
   }
-  if (!call || call.f !== f || call.id !== p.callId) return;
+  if (!call || call.f !== f || call.id !== p.callId) {
+    if (p.action === 'accept') reply('taken'); // ha risposto a una chiamata gia' chiusa
+    return;
+  }
+  if (call.link && call.link !== link) {
+    if (p.action === 'accept') reply('taken'); // ha gia' risposto un altro dispositivo
+    return;
+  }
   if (p.action === 'accept' && call.dir === 'out' && call.phase === 'ringing') {
     call.phase = 'active';
+    call.link = link;
+    stopOthers(call, link);
+    if (link.remoteStream) onTrack(f, { stream: link.remoteStream }, link);
     stopRinging(call);
     clearTimeout(call.timeout);
     call.link.addMedia(call.local);
     activateCall(call);
-  } else if (p.action === 'reject') endCall(false, 'rejected');
-  else if (p.action === 'busy') endCall(false, 'busy');
+  } else if (p.action === 'reject' || p.action === 'busy') {
+    stopOthers(call, link);
+    endCall(false, p.action === 'busy' ? 'busy' : 'rejected');
+  } else if (p.action === 'taken') endCall(false, 'taken');
   else if (p.action === 'end') endCall(false, call.phase === 'ringing' && call.dir === 'in' ? 'missed' : 'ended');
+}
+
+// Un dispositivo dell'amico ha risposto o rifiutato: gli altri smettono di squillare.
+function stopOthers(call, link) {
+  for (const l of openLinks(call.f)) if (l !== link) sendPayload(call.f, { k: 'call', action: 'taken', callId: call.id }, { p2pOnly: true, link: l });
 }
 
 async function acceptCall(withVideo) {
@@ -1406,7 +1521,7 @@ async function acceptCall(withVideo) {
     try {
       call.local = await getMedia(false);
     } catch {
-      sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true });
+      sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true, link: call.link });
       return endCall(false, 'rejected', 'Non riesco ad accedere al microfono.');
     }
   }
@@ -1414,7 +1529,7 @@ async function acceptCall(withVideo) {
   $('.local-video', call.chat.el).srcObject = withVideo ? call.local : null;
   call.link.addMedia(call.local);
   call.phase = 'active';
-  sendPayload(call.f, { k: 'call', action: 'accept', callId: call.id }, { p2pOnly: true });
+  sendPayload(call.f, { k: 'call', action: 'accept', callId: call.id }, { p2pOnly: true, link: call.link });
   activateCall(call);
 }
 
@@ -1425,9 +1540,11 @@ function activateCall(call) {
   showCallArea(call, `In chiamata con ${call.f.profile.displayName}`);
 }
 
-function onTrack(f, { stream }) {
+function onTrack(f, { stream }, link) {
+  // puo' arrivare prima dell'"accept": la riprendiamo quando si sa chi ha risposto
+  link.remoteStream = stream;
   const call = S.call;
-  if (!call || call.f !== f) return;
+  if (!call || call.link !== link) return;
   const v = $('.remote-video', call.chat.el);
   if (v.srcObject !== stream) v.srcObject = stream;
   if (stream.getVideoTracks().length) call.chat.el.querySelector('.call-area').classList.remove('audio-only');
@@ -1452,7 +1569,7 @@ function showCallArea(call, text) {
         class: 'danger',
         text: 'Rifiuta',
         onclick: () => {
-          sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true });
+          sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true, link: call.link });
           endCall(false, 'declined');
         },
       })
@@ -1502,9 +1619,10 @@ async function endCall(notifyPeer, reason, extra) {
   stopRinging(call);
   clearTimeout(call.timeout);
   clearInterval(call.ticker);
-  if (notifyPeer) sendPayload(call.f, { k: 'call', action: 'end', callId: call.id }, { p2pOnly: true }).catch(() => {});
+  if (notifyPeer) sendPayload(call.f, { k: 'call', action: 'end', callId: call.id }, { p2pOnly: true, link: call.link }).catch(() => {});
   if (call.local) call.local.getTracks().forEach((t) => t.stop());
   if (call.link && !call.link.closed) call.link.removeMedia();
+  for (const l of call.f.links.values()) l.remoteStream = null;
   if (S.chats.has(call.f.profile.username)) hideCallArea(call.chat);
   sounds.play('hangup');
   const kind = call.video ? 'Videochiamata' : 'Chiamata vocale';
@@ -1518,6 +1636,7 @@ async function endCall(notifyPeer, reason, extra) {
     busy: `📞 ${call.f.profile.displayName} è già in un'altra chiamata`,
     missed: `📞 ${kind} persa da ${call.f.profile.displayName}`,
     cancelled: `📞 ${kind} annullata`,
+    taken: `📞 ${kind} gestita da un altro dispositivo`,
   };
   const msg = { id: C.randomId(), peer: call.f.profile.username, dir: 'sys', ts: Date.now(), type: 'call', text: texts[reason] || texts.ended };
   await S.store.addMessage(msg);
@@ -1598,7 +1717,7 @@ function showFriendInfo(f) {
     const num = await C.safetyNumber(S.me.publicKey, f.profile.publicKey);
     const pins = (await S.store.get('pins')) || {};
     const pin = pins[f.profile.username];
-    const direct = f.link && f.link.isOpen;
+    const direct = isDirect(f);
     body.append(
       h('p', {}, h('b', { text: f.profile.displayName }), ` (@${f.profile.username})`),
       h('p', { text: 'Numero di sicurezza della vostra conversazione:' }),
@@ -1739,18 +1858,18 @@ function reportVisibility() {
 function goBackground() {
   if (!document.hidden || S.stopped || !S.session) return;
   // chiamata o file in corso: non tagliamo il P2P, riproviamo piu' tardi
-  const busy = S.call || [...S.friends.values()].some((f) => f.outgoing.size || f.incoming.size);
+  const busy = S.call || [...S.friends.values()].some((f) => f.incoming.size || [...f.outgoing.values()].some((o) => !o.settled));
   if (busy) return (bgTimer = setTimeout(goBackground, BG_DELAY));
   S.bg = true;
   reportVisibility();
-  for (const f of S.friends.values()) if (f.link) f.link.close();
+  for (const f of S.friends.values()) closeLinks(f);
 }
 
 function leaveBackground() {
   const was = S.bg;
   S.bg = false;
   reportVisibility();
-  if (was && !S.stopped) for (const f of S.friends.values()) if (f.profile.online && !f.profile.bg && !f.link) ensureLink(f);
+  if (was && !S.stopped) for (const f of S.friends.values()) if (f.profile.online && !f.profile.bg) sayHello(f);
 }
 
 // Al ritorno: se il socket e' caduto ci ricolleghiamo subito; se sembra aperto lo verifichiamo

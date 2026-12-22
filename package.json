@@ -7,7 +7,9 @@
     "start": "node server.js",
     "test:e2e": "node tests/e2e.js",
     "test:meet": "node tests/meet-e2e.js",
-    "test:pwa": "node tests/pwa-e2e.js"
+    "test:pwa": "node tests/pwa-e2e.js",
+    "test:multi": "node tests/multi-device-e2e.js",
+    "test:rate": "node --test tests/rate-limit.test.js"
   },
   "license": "UNLICENSED",
   "dependencies": {

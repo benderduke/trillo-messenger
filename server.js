@@ -5,6 +5,7 @@
 'use strict';
 
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -19,6 +20,8 @@ const INVITE_TTL = 7 * 24 * 3600 * 1000; // 7 giorni
 const QUEUE_TTL = 14 * 24 * 3600 * 1000; // i blob offline scadono dopo 14 giorni
 const MAX_QUEUE_PER_USER = 500;
 const MAX_WS_PAYLOAD = 4 * 1024 * 1024;
+// Reverse proxy (nginx, Caddy) di cui accettiamo X-Real-IP e X-Forwarded-For
+const TRUST_PROXY = new Set((process.env.TRUST_PROXY || '127.0.0.1,::1').split(',').map((s) => s.trim()).filter(Boolean));
 
 // ---------------------------------------------------------------- persistenza
 let db = { users: {}, sessions: {}, friendships: [], invites: {}, queue: {}, push: {} };
@@ -128,15 +131,31 @@ function validJwk(j) {
   return j && typeof j === 'object' && j.kty === 'EC' && j.crv === 'P-256' && str(j.x, 64) && str(j.y, 64) && !j.d;
 }
 
+// Dietro un reverse proxy il socket ha sempre l'indirizzo del proxy: quello del client sta
+// in X-Real-IP (riscritto da nginx) oppure e' l'ULTIMO di X-Forwarded-For, aggiunto dal
+// proxy: i precedenti li puo' inventare il client.
+function clientIp(req) {
+  const plain = (ip) => ip.trim().replace(/^::ffff:(?=\d+\.)/i, '');
+  const peer = plain(req.socket.remoteAddress || '');
+  if (!TRUST_PROXY.has(peer)) return peer;
+  const fwd = plain(String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',').pop()));
+  return net.isIP(fwd) ? fwd : peer;
+}
+
 // Limite semplice ai tentativi di login per IP
+const ATTEMPTS_WINDOW = 15 * 60 * 1000;
 const attempts = new Map();
 function rateLimited(ip) {
   const now = Date.now();
-  const a = (attempts.get(ip) || []).filter((t) => t > now - 15 * 60 * 1000);
+  const a = (attempts.get(ip) || []).filter((t) => t > now - ATTEMPTS_WINDOW);
   a.push(now);
   attempts.set(ip, a);
   return a.length > 30;
 }
+setInterval(() => {
+  const limit = Date.now() - ATTEMPTS_WINDOW;
+  for (const [ip, a] of attempts) if (a[a.length - 1] <= limit) attempts.delete(ip);
+}, ATTEMPTS_WINDOW).unref();
 
 function publicProfile(u) {
   const user = db.users[u];
@@ -203,16 +222,6 @@ function createSession(username) {
   db.sessions[token] = { username, expires: Date.now() + SESSION_TTL };
   save();
   return token;
-}
-
-// Dietro nginx (stessa macchina) l'IP vero arriva in X-Real-IP / X-Forwarded-For.
-function clientIp(req) {
-  const ip = req.socket.remoteAddress || '';
-  if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') {
-    const fwd = req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    if (fwd) return fwd;
-  }
-  return ip;
 }
 
 async function handleApi(req, res, url) {

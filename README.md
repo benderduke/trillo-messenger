@@ -23,6 +23,7 @@ Variabili d'ambiente:
 |---|---|---|
 | `PORT` | `8080` | porta HTTP |
 | `DATA_FILE` | `data/server.json` | dove il server salva account, amicizie e coda offline |
+| `TRUST_PROXY` | `127.0.0.1,::1` | indirizzi dei reverse proxy da cui accettare `X-Real-IP` e `X-Forwarded-For` (per il limite ai tentativi di accesso) |
 | `ICE_SERVERS` | STUN pubblico Google | JSON con server STUN/TURN, es. `[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]` |
 | `VAPID_SUBJECT` | URL del repository | contatto (`mailto:` o `https:`) inviato ai servizi push insieme alle notifiche |
 
@@ -42,6 +43,8 @@ location /trillo/ {
     proxy_read_timeout 3600s;
 }
 ```
+
+Il limite di 30 tentativi di accesso ogni 15 minuti vale per indirizzo IP: per questo serve la riga `X-Real-IP`, altrimenti il server vede solo l'indirizzo del proxy e il limite diventa unico per tutti. Con Caddy aggiungi `header_up X-Real-IP {remote_host}` al `reverse_proxy`.
 
 ## App sul telefono e background
 
@@ -119,7 +122,7 @@ Da “👥 Riunione” (o dal pulsante 👥 in una chat) si crea una riunione: s
 ## Limiti noti e prossimi passi
 - **Forward secrecy**: la chiave di ogni amicizia è statica. Il passo successivo è un Double Ratchet (stile Signal) per i messaggi.
 - **TURN**: dietro NAT simmetrici o reti aziendali la connessione diretta può fallire; serve un server TURN (es. coturn) in `ICE_SERVERS`.
-- **Più dispositivi**: puoi accedere da più dispositivi, ma ognuno ha la sua cronologia. Una scheda alla volta per browser.
+- **Più dispositivi**: puoi restare online su più dispositivi insieme. Messaggi, file e chiamate degli amici arrivano a tutti (alla chiamata risponde uno e gli altri smettono di squillare), ma ognuno ha la sua cronologia e non vede ciò che scrivi dagli altri. Una scheda alla volta per browser.
 - **Cronologia locale in chiaro**: è protetta dal browser/sistema operativo ma non cifrata a riposo con la password.
 - **Archivio del server** in un file JSON: va benissimo per un prototipo, per molti utenti meglio SQLite/Postgres.
 
@@ -128,6 +131,13 @@ Da “👥 Riunione” (o dal pulsante 👥 in una chat) si crea una riunione: s
 ```bash
 DATA_FILE=/tmp/trillo-test.json PORT=8090 npm start &
 DATA_FILE=/tmp/trillo-test.json npm run test:e2e
+```
+
+Lo stesso utente su due dispositivi, e il limite ai tentativi di accesso (questi avviano da soli il server):
+
+```bash
+npm run test:multi
+npm run test:rate
 ```
 
 Per le riunioni (host, amico invitato dal messenger e ospite senza account):
