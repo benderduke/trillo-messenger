@@ -1,9 +1,12 @@
 // Trillo Messenger - applicazione client.
 import * as C from './crypto.js';
-import { LocalStore } from './db.js';
+import { LocalStore, normalize } from './db.js';
 import { PeerLink } from './peer.js';
 import { sounds } from './sounds.js';
+import { keepAwake } from './wakelock.js';
 
+// Cartella in cui gira l'app (es. "/" in locale, "/trillo/" dietro nginx).
+const BASE = new URL('./', location.href).pathname;
 const $ = (sel, el = document) => el.querySelector(sel);
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -22,14 +25,17 @@ const STATUS_LABEL = { online: 'Online', busy: 'Occupato', away: 'Torno subito',
 const MAX_FILE = 500 * 1024 * 1024;
 const MAX_VOICE_SEC = 120;
 const NUDGE_COOLDOWN = 5000;
+const MAX_GROUP_FILE = 2 * 1024 * 1024; // i file nei gruppi passano cifrati dal server
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const EMOJI = '🙂 😄 😂 😉 😊 😍 😘 😎 🤔 😮 😢 😭 😠 😛 😴 🥳 👍 👎 👋 🙏 ❤️ 💔 🔥 ⭐ 🎉 🎂 ☕ 🍕 🍺 🎵 📞 💡 🌞 🌧️ 🐱 🐶'.split(' ');
 const EMOTICONS = { ':)': '🙂', ':-)': '🙂', ':(': '🙁', ':-(': '🙁', ';)': '😉', ';-)': '😉', ':D': '😄', ':-D': '😄', ':P': '😛', ':p': '😛', ':O': '😮', ':o': '😮', ":'(": '😢', '8)': '😎', ':@': '😠', '<3': '❤️', '</3': '💔', '(y)': '👍', '(n)': '👎' };
 
 const S = {
   store: null,
-  session: null, // { token, username, privateKey }
+  session: null, // { token, username, privateKey, pqSeed }
   me: null,
   friends: new Map(),
+  groups: new Map(), // gid -> conversazione di gruppo (vedi "gruppi")
   chats: new Map(),
   ws: null,
   wsBackoff: 1000,
@@ -42,14 +48,33 @@ const S = {
   stopped: false,
   invite: null,
   initialSync: false,
+  pushOn: false, // notifiche push attive su questo dispositivo
+  bg: false, // app in background sul telefono: niente P2P, si passa dal server
+  reconnTimer: null,
+  pingTimer: null,
+  pendingHash: null, // "#chat=utente" o "#meet" da gestire dopo il primo collegamento
 };
 const me = () => S.session.username;
+// Identifica questa istanza dell'app: lo stesso utente puo' essere online su piu' dispositivi.
+const DEVICE = crypto.randomUUID();
+const MAX_DEVICES = 8; // collegamenti contemporanei con uno stesso amico
 
 // ======================================================================= avvio
 boot();
 
 async function boot() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register(BASE + 'sw.js', { scope: BASE }).catch(() => {});
+    // clic su una notifica mentre l'app e' gia' aperta
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data && e.data.t === 'open-chat') {
+        S.pendingHash = { chat: String(e.data.user || '') };
+        handlePendingHash();
+      }
+    });
+  }
+  setupInstall();
+  setupLifecycle();
   parseInvite();
   // link d'invito aperto mentre l'app e' gia' caricata
   addEventListener('hashchange', () => {
@@ -58,7 +83,7 @@ async function boot() {
     else if (S.invite && !S.session) $('#invite-banner').hidden = false;
   });
   setupTabGuard();
-  fetch('/api/config')
+  fetch(BASE + 'api/config')
     .then((r) => r.json())
     .then((c) => c.iceServers && (S.iceServers = c.iceServers))
     .catch(() => {});
@@ -82,6 +107,12 @@ async function boot() {
 }
 
 function parseInvite() {
+  const c = location.hash.match(/^#chat=([a-z0-9._-]{3,32})$/);
+  if (c || location.hash === '#meet') {
+    S.pendingHash = c ? { chat: c[1] } : { meet: true };
+    history.replaceState(null, '', location.pathname);
+    handlePendingHash();
+  }
   const m = location.hash.match(/invite=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)/);
   if (m) {
     sessionStorage.setItem('trillo.invite', JSON.stringify({ token: m[1], fp: m[2] }));
@@ -102,7 +133,7 @@ function setupTabGuard() {
     try {
       S.ws && S.ws.close();
     } catch {}
-    for (const f of S.friends.values()) f.link && f.link.close();
+    for (const f of S.friends.values()) closeLinks(f);
     modal('Trillo è aperto altrove', (body, close) => {
       body.append(h('p', { text: 'Hai aperto Trillo in un\'altra scheda o finestra. Qui è stato messo in pausa.' }));
       body.append(h('div', { class: 'actions' }, h('button', { class: 'btn primary', text: 'Usa qui', onclick: () => location.reload() })));
@@ -159,34 +190,55 @@ async function api(path, body) {
 
 async function register(username, displayName, password) {
   const identity = await C.generateIdentity();
+  const pqSeed = C.newPqSeed();
   const authSalt = C.b64.enc(C.randomBytes(16));
   const [authKey, encPrivateKey, publicKey] = await Promise.all([
     C.deriveAuthKey(password, authSalt),
-    C.wrapPrivateKey(identity.privateKey, password),
+    C.wrapPrivateKey(identity.privateKey, password, pqSeed),
     C.exportPublic(identity.publicKey),
   ]);
-  const res = await api('/api/register', { username, displayName, authKey, authSalt, publicKey, encPrivateKey });
-  const privateKey = await C.unwrapPrivateKey(encPrivateKey, password);
-  await saveSession(res, privateKey);
+  const pqPublicKey = C.pqKeys(pqSeed).publicKey;
+  const res = await api(BASE + 'api/register', { username, displayName, authKey, authSalt, publicKey, pqPublicKey, encPrivateKey });
+  const { privateKey } = await C.unwrapPrivateKey(encPrivateKey, password);
+  await saveSession(res, privateKey, pqSeed);
 }
 
 async function login(username, password) {
-  const pre = await fetch('/api/prelogin?username=' + encodeURIComponent(username)).then((r) => r.json());
+  const pre = await fetch(BASE + 'api/prelogin?username=' + encodeURIComponent(username)).then((r) => r.json());
   const authKey = await C.deriveAuthKey(password, pre.authSalt);
-  const res = await api('/api/login', { username, authKey });
-  let privateKey;
+  const res = await api(BASE + 'api/login', { username, authKey });
+  let unwrapped;
   try {
-    privateKey = await C.unwrapPrivateKey(res.user.encPrivateKey, password);
+    unwrapped = await C.unwrapPrivateKey(res.user.encPrivateKey, password);
   } catch {
     throw new Error('Impossibile sbloccare la chiave di cifratura');
   }
-  await saveSession(res, privateKey);
+  let { privateKey, pqSeed, jwk } = unwrapped;
+  if (!pqSeed) pqSeed = await upgradeToPq(res.token, jwk, password);
+  jwk = null;
+  await saveSession(res, privateKey, pqSeed);
 }
 
-async function saveSession(res, privateKey) {
+// Account creato prima della crittografia post-quantistica: generiamo la coppia
+// ML-KEM-768, ricifriamo il contenitore della chiave privata con la password
+// (che qui abbiamo) e lo pubblichiamo insieme alla nuova chiave pubblica.
+// Se non riesce (es. server vecchio) si continua con la sola crittografia classica.
+async function upgradeToPq(token, jwk, password) {
+  try {
+    const pqSeed = C.newPqSeed();
+    const encPrivateKey = await C.wrapPrivateKey(jwk, password, pqSeed);
+    await api(BASE + 'api/pq-upgrade', { token, pqPublicKey: C.pqKeys(pqSeed).publicKey, encPrivateKey });
+    return pqSeed;
+  } catch (e) {
+    console.warn('aggiornamento post-quantistico non riuscito:', e.message);
+    return null;
+  }
+}
+
+async function saveSession(res, privateKey, pqSeed) {
   const username = res.user.username;
   S.store = await LocalStore.open(username);
-  S.session = { token: res.token, username, privateKey };
+  S.session = { token: res.token, username, privateKey, pqSeed: pqSeed || null };
   await S.store.set('session', S.session);
   localStorage.setItem('trillo.lastUser', username);
 }
@@ -199,15 +251,16 @@ function showAuth(message) {
 }
 
 async function logout(wipe) {
+  await stopPush();
   S.stopped = true;
   try {
-    await api('/api/logout', { token: S.session.token });
+    await api(BASE + 'api/logout', { token: S.session.token });
   } catch {}
   try {
     S.ws && S.ws.close();
   } catch {}
   if (S.call) endCall(true, 'ended');
-  for (const f of S.friends.values()) f.link && f.link.close();
+  for (const f of S.friends.values()) closeLinks(f);
   const u = S.session.username;
   if (wipe) {
     S.store.db.close();
@@ -228,10 +281,11 @@ function startApp() {
 function connect() {
   if (S.stopped) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = (S.ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(S.session.token)}`));
+  const ws = (S.ws = new WebSocket(`${proto}://${location.host}${BASE}ws?token=${encodeURIComponent(S.session.token)}`));
   ws.onopen = () => {
     S.wsBackoff = 1000;
     setConn(true);
+    reportVisibility();
   };
   ws.onmessage = (e) => {
     let m;
@@ -245,7 +299,8 @@ function connect() {
   ws.onclose = () => {
     setConn(false);
     if (S.ws !== ws || S.stopped) return;
-    setTimeout(connect, S.wsBackoff);
+    clearTimeout(S.reconnTimer);
+    S.reconnTimer = setTimeout(connect, S.wsBackoff);
     S.wsBackoff = Math.min(S.wsBackoff * 2, 30000);
   };
 }
@@ -296,12 +351,20 @@ async function onServer(m) {
       if (wanted && wanted !== m.me.status) wsSend({ t: 'presence', status: wanted });
       const names = new Set(m.friends.map((f) => f.username));
       for (const [u, f] of S.friends) if (!names.has(u)) removeFriendLocal(f);
-      for (const p of m.friends) await upsertFriend(p, { quiet: true });
+      for (const p of m.friends) await upsertFriend(p, { quiet: true, greet: true });
+      const gids = new Set((m.groups || []).map((g) => g.gid));
+      for (const gid of [...S.groups.keys()]) if (!gids.has(gid)) await onGroupRemoved(gid, false);
+      for (const v of m.groups || []) await onGroupState(v);
       S.initialSync = true;
       renderContacts();
       if (S.invite) processInvite();
+      setupPush();
+      handlePendingHash();
       break;
     }
+    case 'pong':
+      clearTimeout(S.pingTimer);
+      break;
     case 'self':
       setMe(m.me);
       break;
@@ -326,11 +389,20 @@ async function onServer(m) {
     case 'signal':
       await onSignal(m.from, m.data);
       break;
+    case 'pq-ct': {
+      const f = S.friends.get(m.from);
+      if (f) {
+        f.profile.pqCt = m.data;
+        await updatePq(f).catch((e) => console.warn('scambio post-quantistico', m.from, e));
+      }
+      break;
+    }
     case 'relay-batch': {
       const ids = [];
       for (const it of m.items) {
         ids.push(it.id);
-        await onIncoming(it.from, it.data, 'relay').catch((e) => console.warn(e));
+        if (it.gid) await onGroupIncoming(it).catch((e) => console.warn(e));
+        else await onIncoming(it.from, it.data, 'relay').catch((e) => console.warn(e));
       }
       wsSend({ t: 'relay-ack', ids });
       break;
@@ -340,9 +412,21 @@ async function onServer(m) {
       if (msg && msg.status === 'sending') setStatus(msg, 'queued');
       break;
     }
+    case 'group':
+      await onGroupState(m.group);
+      break;
+    case 'group-removed':
+      await onGroupRemoved(m.gid, m.closed);
+      break;
+    case 'group-stored': {
+      const msg = await S.store.getMessage(m.id);
+      if (msg && msg.status === 'sending') setStatus(msg, 'sent');
+      if (m.full) toast('Gruppo', `${m.full} membri hanno la coda piena: non riceveranno questo messaggio`);
+      break;
+    }
     case 'relay-rejected': {
       const msg = await S.store.getMessage(m.id);
-      if (msg) setStatus(msg, 'failed');
+      if (msg && msg.status === 'sending') setStatus(msg, 'failed');
       break;
     }
   }
@@ -388,7 +472,17 @@ function setupMainUI() {
   });
   $('#btn-add').addEventListener('click', createInvite);
   $('#btn-meet').addEventListener('click', () => createMeeting());
+  $('#btn-group').addEventListener('click', () => editGroup(null));
+  $('#btn-find').addEventListener('click', () => openSearch());
   $('#search').addEventListener('input', renderContacts);
+  // Invio nella casella degli amici: cerca la stessa cosa dentro i messaggi
+  $('#search').addEventListener('keydown', (e) => e.key === 'Enter' && e.target.value.trim() && openSearch({ q: e.target.value.trim() }));
+  addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || (e.shiftKey && e.key.toLowerCase() === 'f')) && S.session && !$('#main').hidden) {
+      e.preventDefault();
+      openSearch();
+    }
+  });
   const soundBtn = $('#btn-sound');
   const paintSound = () => (soundBtn.textContent = sounds.muted ? '🔇' : '🔊');
   paintSound();
@@ -400,9 +494,13 @@ function setupMainUI() {
   const notifyBtn = $('#btn-notify');
   if (!('Notification' in window)) notifyBtn.hidden = true;
   else if (Notification.permission === 'granted') notifyBtn.hidden = true;
+  notifyBtn.title = 'Attiva le notifiche (messaggi, trilli e chiamate anche con l\'app chiusa)';
   notifyBtn.addEventListener('click', async () => {
     const p = await Notification.requestPermission();
-    if (p === 'granted') notifyBtn.hidden = true;
+    if (p === 'granted') {
+      notifyBtn.hidden = true;
+      setupPush();
+    }
   });
   $('#btn-menu').addEventListener('click', showMenu);
   $('#main').addEventListener('pointerdown', () => focusWindow($('#main')));
@@ -414,6 +512,13 @@ function showMenu() {
     body.append(
       h('p', {}, 'Sei connesso come ', h('b', { text: S.me.displayName }), ` (@${S.me.username}).`),
       h('p', { class: 'hint', text: 'Impronta della tua chiave pubblica: ' + fp }),
+      h('p', {
+        class: 'hint',
+        text: S.session.pqSeed
+          ? '🛡️ Crittografia post-quantistica attiva (P-256 + ML-KEM-768).'
+          : '⚠️ Crittografia post-quantistica non ancora attiva su questo account: esci e rientra con la password per attivarla.',
+      }),
+      appInfoBox(),
       h(
         'div',
         { class: 'menu-list' },
@@ -429,30 +534,113 @@ function showMenu() {
 }
 
 // ======================================================================= amici
-async function upsertFriend(p, { quiet = false } = {}) {
+async function upsertFriend(p, { quiet = false, greet = false } = {}) {
   let f = S.friends.get(p.username);
   const wasOnline = f ? f.profile.online : false;
+  const wasBg = f ? f.profile.bg : false;
   if (!f) {
-    f = { profile: p, unread: 0, link: null, frags: new Map(), outgoing: new Map(), incoming: new Map(), lastNudge: 0 };
+    f = { profile: p, unread: 0, links: new Map(), devices: new Set(), retries: new Map(), signals: Promise.resolve(), frags: new Map(), outgoing: new Map(), incoming: new Map(), lastNudge: 0, key2: null, pq: {} };
     S.friends.set(p.username, f);
     f.key = await C.deriveFriendKey(S.session.privateKey, me(), p.publicKey, p.username);
     await checkPin(f);
   } else {
     if (p.publicKey.x !== f.profile.publicKey.x || p.publicKey.y !== f.profile.publicKey.y) {
       f.key = await C.deriveFriendKey(S.session.privateKey, me(), p.publicKey, p.username);
+      f.key2 = null;
+      f.pq = {};
       f.profile = p;
       await checkPin(f);
     }
     f.profile = p;
   }
-  if (p.online && !f.link && !S.stopped) ensureLink(f);
-  if (!p.online && f.link) f.link.close();
+  await updatePq(f).catch((e) => console.warn('scambio post-quantistico', p.username, e));
+  if (p.online && !p.bg && (greet || !wasOnline || wasBg)) sayHello(f);
+  // amico offline o con l'app in background sul telefono: si passa dal server (con notifica push)
+  if ((!p.online || p.bg) && !(S.call && S.call.f === f)) closeLinks(f);
   if (!quiet && p.online && !wasOnline && S.initialSync) {
     sounds.play('online');
     toast(p.displayName, 'è appena entrato in linea', () => openChat(f));
   }
   if (!quiet) renderContacts();
   updateChatHeader(f);
+}
+
+// ============================================================ post-quantistico
+// Scambio ML-KEM-768 per un'amicizia (vedi crypto.js). Ognuno dei due incapsula
+// un segreto verso la chiave ML-KEM dell'altro e lo deposita sul server, sigillato
+// con la chiave classica dell'amicizia: cosi' il server non puo' sostituire le
+// chiavi ML-KEM senza essere scoperto. Quando ci sono entrambi i segreti, la
+// chiave dell'amicizia diventa ibrida (v2) e da li' in poi si usa solo quella.
+async function updatePq(f) {
+  const p = f.profile;
+  const seed = S.session.pqSeed;
+  if (!seed || !p.pqPublicKey || !S.me || !S.me.pqPublicKey) return;
+  const st = f.pq;
+  if (st.pub !== p.pqPublicKey) {
+    const out = await C.pqEncapsulate(seed, me(), p.pqPublicKey, p.username);
+    Object.assign(st, { pub: p.pqPublicKey, out, sent: false, ctIn: null });
+  }
+  // 1) il nostro segreto verso l'amico (deterministico: uguale su tutti i nostri dispositivi)
+  if (!p.pqCtOut && !st.sent) {
+    const rec = { ct: st.out.cipherText, to: await C.pqKeyId(p.pqPublicKey), from: await C.pqKeyId(S.me.pqPublicKey) };
+    if (wsSend({ t: 'pq-ct', to: p.username, data: await C.seal(f.key, rec, `pq:${me()}>${p.username}`) })) st.sent = true;
+  }
+  // 2) il segreto dell'amico verso di noi
+  if (p.pqCt && p.pqCt !== st.ctIn) {
+    let rec;
+    try {
+      rec = await C.open(f.key, p.pqCt, `pq:${p.username}>${me()}`);
+    } catch {
+      return console.warn('scambio post-quantistico non autentico scartato');
+    }
+    if (rec.to !== (await C.pqKeyId(S.me.pqPublicKey)) || rec.from !== (await C.pqKeyId(p.pqPublicKey)))
+      return console.warn('scambio post-quantistico con chiavi inattese scartato');
+    const ssIn = C.pqDecapsulate(seed, rec.ct);
+    f.key2 = await C.deriveHybridFriendKey(S.session.privateKey, me(), p.publicKey, p.username, st.out.sharedSecret, ssIn);
+    ssIn.fill(0);
+    st.ctIn = p.pqCt;
+    if (st.waiters) st.waiters.splice(0).forEach((w) => w());
+    updateChatHeader(f);
+  }
+}
+
+// Un messaggio v2 puo' arrivare (via P2P) un attimo prima del segreto dell'amico
+// (via server): aspettiamo un po' prima di arrenderci.
+function waitKey2(f, ms = 15000) {
+  if (f.key2) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const w = () => resolve(true);
+    (f.pq.waiters = f.pq.waiters || []).push(w);
+    setTimeout(() => resolve(!!f.key2), ms);
+  });
+}
+
+async function sealFor(f, obj, aad) {
+  return f.key2 ? C.seal(f.key2, obj, aad, 2) : C.seal(f.key, obj, aad);
+}
+
+async function openFrom(f, sealed, aad) {
+  if (C.sealedVersion(sealed) === 2) {
+    if (!f.key2 && !(await waitKey2(f))) throw new Error('chiave post-quantistica non disponibile');
+    const obj = await C.open(f.key2, sealed, aad);
+    if (!f.pqStrict) await markPqStrict(f);
+    return obj;
+  }
+  // Una volta ricevuto un messaggio ibrido, non accettiamo piu' messaggi solo classici
+  // da quell'amico (niente "downgrade").
+  if (f.pqStrict === undefined) f.pqStrict = !!(((await S.store.get('pins')) || {})[f.profile.username] || {}).pq;
+  if (f.pqStrict) throw new Error('messaggio solo classico rifiutato: la conversazione è post-quantistica');
+  return C.open(f.key, sealed, aad);
+}
+
+async function markPqStrict(f) {
+  f.pqStrict = true;
+  const pins = (await S.store.get('pins')) || {};
+  const pin = pins[f.profile.username];
+  if (pin && !pin.pq) {
+    pin.pq = true;
+    await S.store.set('pins', pins);
+  }
 }
 
 // "Trust on first use": ricordiamo l'impronta della chiave e avvisiamo se cambia.
@@ -465,15 +653,17 @@ async function checkPin(f, verified = false) {
     toast('Attenzione', `La chiave di ${f.profile.displayName} è cambiata`, () => openChat(f));
   }
   if (!old || old.fp !== fp || verified) {
-    pins[f.profile.username] = { fp, verified: verified || (old && old.fp === fp && old.verified) || false };
+    const same = old && old.fp === fp;
+    pins[f.profile.username] = { fp, verified: verified || (same && old.verified) || false, pq: (same && old.pq) || false };
+    f.pqStrict = pins[f.profile.username].pq;
     await S.store.set('pins', pins);
   }
 }
 
 function removeFriendLocal(f) {
   if (S.call && S.call.f === f) endCall(false, 'ended');
-  f.link && f.link.close();
   S.friends.delete(f.profile.username);
+  closeLinks(f);
   const chat = S.chats.get(f.profile.username);
   if (chat) closeChat(chat);
 }
@@ -483,16 +673,18 @@ function renderContacts() {
   const q = $('#search').value.trim().toLowerCase();
   box.textContent = '';
   const all = [...S.friends.values()].sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName));
-  if (!all.length) {
-    box.append(h('div', { class: 'empty' }, 'Non hai ancora amici.', h('br'), 'Clicca su “Aggiungi amico” per creare un link d\'invito e mandalo a chi vuoi.'));
+  if (!all.length && !S.groups.size) {
+    box.append(h('div', { class: 'empty' }, 'Non hai ancora amici.', h('br'), 'Clicca su “➕ Amico” per creare un link d\'invito e mandalo a chi vuoi.'));
     updateTitle();
     return;
   }
   const match = (f) => !q || f.profile.displayName.toLowerCase().includes(q) || f.profile.username.includes(q);
+  const gmatch = (g) => !q || normalize(g.profile.displayName).includes(normalize(q)) || g.view.members.some((x) => normalize(x.displayName).includes(normalize(q)));
   const groups = [
+    ['Gruppi', [...S.groups.values()].filter(gmatch).sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName))],
     ['Online', all.filter((f) => f.profile.online && match(f))],
     ['Offline', all.filter((f) => !f.profile.online && match(f))],
-  ];
+  ].filter(([name, list]) => name !== 'Gruppi' || S.groups.size);
   for (const [name, list] of groups) {
     const collapsed = localStorage.getItem('trillo.collapse.' + name) === '1';
     const title = h('div', { class: 'group-title' + (collapsed ? ' collapsed' : ''), text: `${name} (${list.length})` });
@@ -503,9 +695,9 @@ function renderContacts() {
     box.append(title);
     if (collapsed) continue;
     for (const f of list) {
-      const av = h('div', { class: 'avatar small', dataset: { status: f.profile.status } });
+      const av = h('div', { class: 'avatar small' + (f.isGroup ? ' group' : ''), dataset: { status: f.profile.status } });
       paintAvatar(av, f.profile.username, f.profile.displayName);
-      const status = f.profile.online && f.profile.status !== 'online' ? ` (${STATUS_LABEL[f.profile.status]})` : '';
+      const status = !f.isGroup && f.profile.online && f.profile.status !== 'online' ? ` (${STATUS_LABEL[f.profile.status]})` : '';
       box.append(
         h(
           'div',
@@ -521,7 +713,7 @@ function renderContacts() {
 }
 
 function updateTitle() {
-  const n = [...S.friends.values()].reduce((a, f) => a + f.unread, 0);
+  const n = [...S.friends.values(), ...S.groups.values()].reduce((a, f) => a + f.unread, 0);
   document.title = n ? `(${n}) Trillo Messenger` : 'Trillo Messenger';
 }
 
@@ -530,7 +722,7 @@ async function createInvite() {
   try {
     const res = await request({ t: 'invite-create' });
     const fp = await C.fingerprint(S.me.publicKey);
-    const link = `${location.origin}/#invite=${res.token}.${fp}`;
+    const link = `${location.origin}${BASE}#invite=${res.token}.${fp}`;
     modal('Aggiungi un amico', (body) => {
       const input = h('input', { class: 'link-box', readonly: true, value: link });
       body.append(
@@ -616,111 +808,201 @@ async function processInvite() {
 }
 
 // ======================================================================= P2P
-function ensureLink(f) {
+// Un amico puo' essere online su piu' dispositivi, e il server inoltra ogni segnale a
+// tutti: teniamo quindi un collegamento per ciascun dispositivo (f.links), e i segnali
+// dicono da quale dispositivo arrivano e a quale sono diretti.
+//
+// Si comincia con un "hello" a tutti i dispositivi dell'amico. A fare l'offerta e' sempre
+// lo stesso lato (isOfferer): l'altro, a un hello, risponde con il proprio. Un collegamento
+// nasce solo da un segnale ricevuto, quindi verso un dispositivo sparito non si riprova.
+const isOfferer = (f) => me() < f.profile.username;
+const openLinks = (f) => [...f.links.values()].filter((l) => l.isOpen);
+const isDirect = (f) => openLinks(f).length > 0;
+
+function sayHello(f, to) {
+  if (!S.stopped && !S.bg) sendSignal(f, { hello: true, have: [...f.links.keys()], to });
+}
+
+function createLink(f, device) {
   const link = new PeerLink({
-    polite: me() > f.profile.username,
+    polite: !isOfferer(f),
+    passive: !isOfferer(f),
     iceServers: S.iceServers,
-    sendSignal: (payload) => sendSignal(f, payload),
+    sendSignal: (payload) => sendSignal(f, { ...payload, to: device, toSid: link.remoteSid }),
   });
-  f.link = link;
+  link.device = device;
+  f.links.set(device, link);
   link.addEventListener('open', () => {
+    f.retries.delete(device);
     updateChatHeader(f);
   });
   link.addEventListener('close', () => {
-    if (f.link === link) f.link = null;
+    // close() e la chiusura del canale possono avvisare entrambi: conta la prima volta
+    if (f.links.get(device) !== link) return;
+    f.links.delete(device);
     if (!link.closed) link.close();
-    if (S.call && S.call.f === f && S.call.link === link) endCall(false, 'lost');
-    for (const [, t] of f.incoming) failTransfer(t.msgId);
-    for (const [id] of f.outgoing) failTransfer(id);
-    f.incoming.clear();
-    f.outgoing.clear();
+    onLinkLost(f, link);
     updateChatHeader(f);
-    if (f.link === null && f.profile.online && S.friends.has(f.profile.username) && !S.stopped) {
-      setTimeout(() => !f.link && f.profile.online && !S.stopped && S.friends.has(f.profile.username) && ensureLink(f), 3000);
-    }
+    retryLater(f, device);
   });
   link.addEventListener('state', (e) => {
     if (e.detail === 'failed') link.close();
     updateChatHeader(f);
   });
   link.addEventListener('stuck', () => link.close());
-  link.addEventListener('message', (e) => onWire(f, e.detail));
-  link.addEventListener('chunk', (e) => onChunk(f, e.detail));
-  link.addEventListener('track', (e) => onTrack(f, e.detail));
+  link.addEventListener('message', (e) => onWire(f, e.detail, link));
+  link.addEventListener('chunk', (e) => onChunk(f, e.detail, link));
+  link.addEventListener('track', (e) => onTrack(f, e.detail, link));
   return link;
 }
 
-async function sendSignal(f, payload) {
-  const data = await C.seal(f.key, payload, `sig:${me()}>${f.profile.username}`);
-  wsSend({ t: 'signal', to: f.profile.username, data });
+// Chiude un collegamento per sostituirlo o perche' l'amico non c'e' piu': niente nuovi tentativi.
+function dropLink(f, link) {
+  f.links.delete(link.device);
+  link.close();
+  onLinkLost(f, link);
+}
+function closeLinks(f) {
+  for (const link of [...f.links.values()]) dropLink(f, link);
+  f.devices.clear();
+  f.retries.clear();
+  updateChatHeader(f);
+}
+
+function onLinkLost(f, link) {
+  const call = S.call;
+  if (call && call.f === f && (call.link ? call.link === link : !isDirect(f))) endCall(false, 'lost');
+  for (const [id, t] of f.incoming) {
+    if (t.link ? t.link !== link : isDirect(f)) continue;
+    f.incoming.delete(id);
+    failTransfer(t.msgId);
+  }
+  for (const [id, out] of f.outgoing) {
+    if (isDirect(f) && out.link !== link) continue;
+    out.settled = true;
+    if (!isDirect(f)) f.outgoing.delete(id);
+    failTransfer(out.msgId);
+  }
+}
+
+// Collegamento perso o mai riuscito: chiediamo a quel dispositivo se c'e' ancora, con
+// attese crescenti (3 s, 6 s, ... fino a circa 3 minuti). Se non c'e', nessuno risponde.
+function retryLater(f, device) {
+  const n = f.retries.get(device) || 0;
+  f.retries.set(device, n + 1);
+  setTimeout(() => {
+    if (S.friends.get(f.profile.username) !== f || !f.retries.has(device) || f.links.has(device) || f.profile.bg) return;
+    f.devices.delete(device); // torna nell'elenco appena si fa vivo
+    sayHello(f, device);
+  }, 3000 * 2 ** Math.min(n, 6));
+}
+
+// Un segnale alla volta: la cifratura e' asincrona ma l'ordine di partenza conta.
+function sendSignal(f, payload) {
+  f.signals = f.signals
+    .then(async () => {
+      const data = await sealFor(f, { ...payload, dev: DEVICE }, `sig:${me()}>${f.profile.username}`);
+      wsSend({ t: 'signal', to: f.profile.username, data });
+    })
+    .catch((e) => console.warn('invio segnale', e));
+  return f.signals;
 }
 
 async function onSignal(from, data) {
   const f = S.friends.get(from);
-  if (!f || S.stopped) return;
-  let payload;
+  if (!f || S.stopped || S.bg) return;
+  let p;
   try {
-    payload = await C.open(f.key, data, `sig:${from}>${me()}`);
+    p = await openFrom(f, data, `sig:${from}>${me()}`);
   } catch {
     return console.warn('segnale non autentico scartato');
   }
-  if (f.link && f.link.remoteSid && payload.sid !== f.link.remoteSid) {
-    // L'amico ha riaperto l'app: ricominciamo da capo.
-    const old = f.link;
-    f.link = null;
-    old.close();
+  if (typeof p.dev !== 'string' || (p.to && p.to !== DEVICE)) return;
+  let link = f.links.get(p.dev);
+  if (!link && f.links.size >= MAX_DEVICES) return;
+
+  if (p.hello) {
+    f.devices.add(p.dev);
+    // Per noi e' aperto ma l'altro lato non ce l'ha piu': va rifatto.
+    if (link && link.isOpen && !(p.have || []).includes(DEVICE)) {
+      dropLink(f, link);
+      link = null;
+    }
+    if (link) return;
+    if (isOfferer(f)) createLink(f, p.dev);
+    else sayHello(f, p.dev);
+    return;
   }
-  if (!f.link) ensureLink(f);
-  f.link.handleSignal(payload);
+
+  const firstOffer = !p.toSid && p.description && p.description.type === 'offer';
+  if (firstOffer && !isOfferer(f) && (!link || link.remoteSid !== p.sid)) {
+    if (link) dropLink(f, link);
+    link = createLink(f, p.dev);
+    f.devices.add(p.dev);
+  }
+  // Residui di un collegamento precedente: ignorati.
+  if (!link || (p.toSid && p.toSid !== link.sid) || (link.remoteSid && link.remoteSid !== p.sid)) return;
+  link.remoteSid = p.sid;
+  link.handleSignal(p);
 }
 
 const FRAG = 60000;
-function sendWire(f, sealed) {
-  if (sealed.length <= FRAG) return f.link.send(JSON.stringify({ s: sealed }));
+function sendWire(link, sealed) {
+  if (sealed.length <= FRAG) return link.send(JSON.stringify({ s: sealed }));
   const id = C.randomId();
   const n = Math.ceil(sealed.length / FRAG);
-  for (let i = 0; i < n; i++) f.link.send(JSON.stringify({ fr: id, i, n, d: sealed.slice(i * FRAG, (i + 1) * FRAG) }));
+  for (let i = 0; i < n; i++) link.send(JSON.stringify({ fr: id, i, n, d: sealed.slice(i * FRAG, (i + 1) * FRAG) }));
   return true;
 }
 
-function onWire(f, str) {
+function onWire(f, str, link) {
   let w;
   try {
     w = JSON.parse(str);
   } catch {
     return;
   }
-  if (w.s) return onIncoming(f.profile.username, w.s, 'p2p');
+  if (w.s) return onIncoming(f.profile.username, w.s, 'p2p', link);
   if (w.fr) {
     let parts = f.frags.get(w.fr);
     if (!parts) f.frags.set(w.fr, (parts = []));
     parts[w.i] = w.d;
     if (parts.filter(Boolean).length === w.n) {
       f.frags.delete(w.fr);
-      onIncoming(f.profile.username, parts.join(''), 'p2p');
+      onIncoming(f.profile.username, parts.join(''), 'p2p', link);
     }
   }
 }
 
-// Invia un oggetto cifrato: diretto se c'e' il canale P2P, altrimenti tramite la
-// coda del server (solo se consentito). Restituisce 'p2p', 'relay' o false.
-async function sendPayload(f, obj, { p2pOnly = false } = {}) {
-  const sealed = await C.seal(f.key, obj, `${me()}>${f.profile.username}`);
-  if (f.link && f.link.isOpen) {
-    sendWire(f, sealed);
+// Tipi di messaggio per cui chi riceve, se non ha l'app davanti, riceve una notifica push.
+// Al server arriva solo il tipo (messaggio, trillo, ...), mai il contenuto.
+const PUSH_KIND = { msg: 'msg', nudge: 'nudge', voice: 'voice', 'meet-invite': 'meet' };
+
+// Invia un oggetto cifrato: diretto a tutti i dispositivi collegati in P2P (o solo a
+// "link"), e tramite la coda del server (se consentito) quando non ce n'e' nessuno o
+// qualcuno non e' raggiungibile in diretta. I doppioni li scarta chi riceve, dall'id.
+// Restituisce 'p2p', 'relay' o false.
+async function sendPayload(f, obj, { p2pOnly = false, link = null } = {}) {
+  const sealed = await sealFor(f, obj, `${me()}>${f.profile.username}`);
+  const notify = PUSH_KIND[obj.k];
+  const links = link ? [link].filter((l) => l.isOpen) : openLinks(f);
+  for (const l of links) sendWire(l, sealed);
+  const direct = links.length > 0;
+  if (p2pOnly) return direct && 'p2p';
+  if (direct && [...f.devices].every((d) => f.links.get(d)?.isOpen)) {
+    if (notify) wsSend({ t: 'notify', to: f.profile.username, kind: notify });
     return 'p2p';
   }
-  if (p2pOnly) return false;
-  if (wsSend({ t: 'relay', to: f.profile.username, id: obj.id || C.randomId(), data: sealed })) return 'relay';
-  return false;
+  const relayed = wsSend({ t: 'relay', to: f.profile.username, id: obj.id || C.randomId(), data: sealed, notify });
+  return direct ? 'p2p' : relayed && 'relay';
 }
 
-async function onIncoming(from, sealed, via) {
+async function onIncoming(from, sealed, via, link) {
   const f = S.friends.get(from);
   if (!f) return;
   let p;
   try {
-    p = await C.open(f.key, sealed, `${from}>${me()}`);
+    p = await openFrom(f, sealed, `${from}>${me()}`);
   } catch {
     return console.warn('messaggio non decifrabile scartato');
   }
@@ -754,17 +1036,22 @@ async function onIncoming(from, sealed, via) {
     }
     case 'file-accept': {
       const out = f.outgoing.get(p.id);
-      if (out) sendFileData(f, out);
+      if (out && link) sendFileData(f, out, link);
       break;
     }
     case 'file-reject': {
-      f.outgoing.delete(p.id);
+      // resta disponibile: puo' ancora accettarlo da un altro dispositivo
+      const out = f.outgoing.get(p.id);
+      if (out && !out.link) out.settled = true;
       const msg = await S.store.getMessage(p.id);
-      if (msg) setStatus(msg, 'rejected');
+      if (msg && msg.status === 'offered') setStatus(msg, 'rejected');
       break;
     }
     case 'call':
-      onCallSignal(f, p);
+      if (link) onCallSignal(f, p, link);
+      break;
+    case 'react':
+      await applyReaction(from, from, p);
       break;
     case 'meet-invite': {
       if (!validMeetUrl(p.url)) return;
@@ -796,7 +1083,8 @@ async function onNewIncoming(f, msg) {
     shake($('#main'));
     if (navigator.vibrate) navigator.vibrate([100, 50, 100, 50, 200]);
   } else sounds.play('message');
-  const preview = msg.type === 'text' ? msg.text : msg.type === 'nudge' ? 'ti ha mandato un trillo!' : msg.type === 'voice' ? '🎤 Messaggio vocale' : msg.type === 'meet' ? '👥 ti invita a una riunione' : '📎 ' + msg.name;
+  let preview = msg.type === 'text' ? msg.text : msg.type === 'nudge' ? 'ti ha mandato un trillo!' : msg.type === 'voice' ? '🎤 Messaggio vocale' : msg.type === 'meet' ? '👥 ti invita a una riunione' : '📎 ' + msg.name;
+  if (f.isGroup) preview = `${msg.fromName || msg.from}: ${preview}`;
   if (msg.type === 'meet') sounds.play('ring');
   if (!focusedHere) {
     if (document.hidden) notify(f.profile.displayName, preview, f);
@@ -828,6 +1116,7 @@ async function sendText(f, text) {
   const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'text', text, status: 'sending' };
   await S.store.addMessage(msg);
   appendMessage(S.chats.get(f.profile.username), msg);
+  if (f.isGroup) return sendGroupMessage(f, msg, { k: 'msg', id: msg.id, ts: msg.ts, text });
   const via = await sendPayload(f, { k: 'msg', id: msg.id, ts: msg.ts, text });
   if (via === 'p2p') setStatus(msg, 'sent');
   else if (!via) setStatus(msg, 'failed');
@@ -851,13 +1140,15 @@ async function sendVoice(f, blob, duration) {
   await S.store.addMessage(msg);
   appendMessage(S.chats.get(f.profile.username), msg);
   const data = await C.blobToB64(blob);
+  if (f.isGroup) return sendGroupMessage(f, msg, { k: 'voice', id: msg.id, ts: msg.ts, mime: blob.type, data, duration });
   const via = await sendPayload(f, { k: 'voice', id: msg.id, ts: msg.ts, mime: blob.type, data, duration });
   if (via === 'p2p') setStatus(msg, 'sent');
   else if (!via) setStatus(msg, 'failed');
 }
 
 async function offerFile(f, file) {
-  if (!f.link || !f.link.isOpen) return systemMessage(f, `I file viaggiano solo in diretta: ${f.profile.displayName} deve essere online.`);
+  if (f.isGroup) return sendGroupFile(f, file);
+  if (!isDirect(f)) return systemMessage(f, `I file viaggiano solo in diretta: ${f.profile.displayName} deve essere online.`);
   if (file.size > MAX_FILE) return systemMessage(f, `“${file.name}” è troppo grande (massimo 500 MB).`);
   if (!file.size) return;
   const transfer = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -868,29 +1159,33 @@ async function offerFile(f, file) {
   await sendPayload(f, { k: 'file-offer', id: msg.id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, transfer }, { p2pOnly: true });
 }
 
-async function sendFileData(f, out) {
+// Ogni dispositivo dell'amico puo' accettare il file: lo mandiamo a chi l'ha chiesto.
+async function sendFileData(f, out, link) {
   const msg = await S.store.getMessage(out.msgId);
   if (!msg) return;
-  await setStatus(msg, 'sending');
+  out.link = link;
+  out.settled = false;
+  if (msg.status !== 'done') await setStatus(msg, 'sending');
   let last = 0;
   try {
-    await f.link.sendFile(out.transfer, out.file, (p) => {
+    await link.sendFile(out.transfer, out.file, (p) => {
       if (p - last > 0.01 || p === 1) {
         last = p;
         S.progress.set(msg.id, p);
         refreshProgress(msg.id);
       }
     });
-    f.outgoing.delete(out.msgId);
+    out.settled = true;
     S.progress.delete(msg.id);
     await setStatus(msg, 'done');
   } catch {
+    out.settled = true;
     failTransfer(msg.id);
   }
 }
 
 async function acceptFile(f, msg) {
-  if (!f.link || !f.link.isOpen) return setStatus(msg, 'failed');
+  if (!isDirect(f)) return setStatus(msg, 'failed');
   f.incoming.set(msg.transfer, { msgId: msg.id, size: msg.size, chunks: [], received: 0, last: 0 });
   await setStatus(msg, 'receiving');
   await sendPayload(f, { k: 'file-accept', id: msg.id }, { p2pOnly: true });
@@ -901,9 +1196,10 @@ async function rejectFile(f, msg) {
   await sendPayload(f, { k: 'file-reject', id: msg.id }, { p2pOnly: true });
 }
 
-async function onChunk(f, { transfer, data }) {
+async function onChunk(f, { transfer, data }, link) {
   const t = f.incoming.get(transfer);
   if (!t) return;
+  t.link = link;
   t.chunks.push(data);
   t.received += data.byteLength;
   const p = t.received / t.size;
@@ -972,7 +1268,7 @@ function openChat(f, { background = false } = {}) {
   });
   let lastTyping = 0;
   ta.addEventListener('input', () => {
-    if (Date.now() - lastTyping > 3000 && ta.value) {
+    if (!f.isGroup && Date.now() - lastTyping > 3000 && ta.value) {
       lastTyping = Date.now();
       sendPayload(f, { k: 'typing' }, { p2pOnly: true });
     }
@@ -1013,12 +1309,15 @@ function openChat(f, { background = false } = {}) {
     else if (act === 'emoji') emojiPanel.hidden = !emojiPanel.hidden;
     else if (act === 'voice') toggleRecording(chat, b);
     else if (act === 'video' || act === 'audio') startCall(f, act === 'video');
-    else if (act === 'info') showFriendInfo(f);
+    else if (act === 'info') (f.isGroup ? showGroupInfo(f) : showFriendInfo(f));
+    else if (act === 'search') openSearch({ peer: f.profile.username });
+    else if (act === 'react') showReactionPicker(chat, b);
     else if (act === 'meet') createMeeting(f);
   });
 
+  if (f.isGroup) for (const act of ['video', 'audio', 'meet', 'nudge']) $(`.chat-tools [data-act=${act}]`, el).hidden = true;
   updateChatHeader(f);
-  loadHistory(chat);
+  chat.loaded = loadHistory(chat);
   if (!background) {
     focusWindow(el);
     if (matchMedia('(min-width: 721px)').matches) ta.focus();
@@ -1027,8 +1326,8 @@ function openChat(f, { background = false } = {}) {
   return chat;
 }
 
-async function loadHistory(chat) {
-  const msgs = await S.store.history(chat.f.profile.username);
+async function loadHistory(chat, limit = chat.full ? Infinity : 200) {
+  const msgs = await S.store.history(chat.f.profile.username, limit);
   const box = $('.messages', chat.el);
   // i messaggi arrivati nel frattempo sono gia' nel DB: ridisegniamo da zero
   box.textContent = '';
@@ -1089,6 +1388,7 @@ function updateChatHeader(f) {
   if (!chat) return;
   const el = chat.el;
   const p = f.profile;
+  if (f.isGroup) return updateGroupHeader(f, chat);
   $('.title', el).textContent = `${p.displayName} - Conversazione`;
   $('.titlebar', el).dataset.status = p.status;
   $('.peer-name', el).textContent = `${p.displayName} <${p.username}> (${STATUS_LABEL[p.status] || 'Offline'})`;
@@ -1096,14 +1396,17 @@ function updateChatHeader(f) {
   const av = $('.avatar', el);
   paintAvatar(av, p.username, p.displayName);
   av.dataset.status = p.status;
-  const direct = f.link && f.link.isOpen;
+  const direct = isDirect(f);
   const ls = $('.link-state', el);
-  ls.textContent = direct ? '🔒 diretto P2P' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda';
+  ls.textContent = (direct ? '🔒 diretto P2P' : p.online && p.bg ? '🔒 app in background: via server, con notifica' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda') + (f.key2 ? ' · 🛡️ PQ' : '');
   ls.className = 'link-state' + (direct ? ' p2p' : '');
   ls.title = direct
     ? 'Connessione diretta tra i vostri browser, cifrata end-to-end'
     : 'I messaggi sono cifrati end-to-end e il server li conserva solo finché non vengono consegnati';
-  for (const act of ['video', 'audio', 'file']) $(`[data-act=${act}]`, el).disabled = !direct;
+  if (f.key2) ls.title += '. Cifratura ibrida post-quantistica (P-256 + ML-KEM-768).';
+  $('[data-act=file]', el).disabled = !direct;
+  // le chiamate partono anche verso chi ha l'app in background: lo facciamo squillare con una notifica
+  for (const act of ['video', 'audio']) $(`[data-act=${act}]`, el).disabled = !direct && !(p.online && p.bg);
 }
 
 function showTyping(f) {
@@ -1122,6 +1425,7 @@ function clearTyping(f) {
 
 // ----------------------------------------------------------------- rendering messaggi
 const TICKS = { sending: '…', sent: '✓', queued: '🕓 in coda sul server', delivered: '✓✓', failed: '⚠️ non inviato' };
+const GROUP_TICKS = { sending: '…', sent: '✓', failed: '⚠️ non inviato' };
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB');
 const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -1140,10 +1444,29 @@ function buildMessage(chat, msg) {
   if (msg.type === 'system') return h('div', { class: 'msg system', dataset: { id: msg.id }, text: msg.text });
   if (msg.type === 'call') return h('div', { class: 'msg system', dataset: { id: msg.id }, text: `${msg.text} · ${fmtTime(msg.ts)}` });
   const out = msg.dir === 'out';
-  const name = out ? S.me?.displayName || 'Tu' : f.profile.displayName;
-  const who = h('div', { class: 'who' }, out ? 'Tu:' : `${name} dice:`, h('span', { class: 'time', text: fmtTime(msg.ts) }), out && msg.type !== 'file' ? h('span', { class: 'tick', text: TICKS[msg.status] || '' }) : null);
+  const name = out ? S.me?.displayName || 'Tu' : f.isGroup ? memberName(f, msg.from, msg.fromName) : f.profile.displayName;
+  const tick = out && (msg.type !== 'file' || f.isGroup) ? h('span', { class: 'tick', text: (f.isGroup ? GROUP_TICKS : TICKS)[msg.status] || '' }) : null;
+  const reactBtn = msg.type !== 'nudge' ? h('button', { type: 'button', class: 'react-btn', title: 'Reazione', text: '☺', dataset: { act: 'react', id: msg.id } }) : null;
+  const who = h('div', { class: 'who' }, out ? 'Tu:' : `${name} dice:`, h('span', { class: 'time', text: fmtTime(msg.ts) }), tick, reactBtn);
   const body = h('div', { class: 'body' });
   const wrap = h('div', { class: `msg ${out ? 'out' : 'in'} ${msg.type}`, dataset: { id: msg.id } }, who, body);
+  const reactions = Object.entries(msg.reactions || {}).filter(([, who]) => who.length);
+  if (reactions.length)
+    wrap.append(
+      h(
+        'div',
+        { class: 'reactions' },
+        reactions.map(([em, who]) =>
+          h('button', {
+            type: 'button',
+            class: 'reaction' + (who.includes(me()) ? ' mine' : ''),
+            title: who.map((u) => (u === me() ? 'Tu' : f.isGroup ? memberName(f, u) : f.profile.displayName)).join(', '),
+            text: `${em} ${who.length}`,
+            onclick: () => toggleReaction(chat, msg.id, em),
+          })
+        )
+      )
+    );
 
   if (msg.type === 'text') body.append(linkify(msg.text));
   else if (msg.type === 'nudge') body.textContent = out ? '〰️ Hai mandato un trillo!' : `〰️ ${f.profile.displayName} ti ha mandato un trillo!`;
@@ -1176,15 +1499,16 @@ function buildFileCard(chat, msg) {
     sending: 'Invio in corso...',
     receiving: 'Ricezione in corso...',
     done: out ? 'Inviato ✓' : 'Ricevuto ✓',
+    sent: 'Inviato ✓',
     rejected: out ? 'Rifiutato' : 'Hai rifiutato il file',
     failed: 'Trasferimento interrotto',
   };
   meta.textContent = `${fmtSize(msg.size)} · ${labels[msg.status] || ''}`;
-  if (msg.status === 'sending' || msg.status === 'receiving') card.append(h('progress', { max: 1, value: S.progress.get(msg.id) || 0 }));
+  if (!f.isGroup && (msg.status === 'sending' || msg.status === 'receiving')) card.append(h('progress', { max: 1, value: S.progress.get(msg.id) || 0 }));
   if (!out && msg.status === 'offered') {
     actions.append(h('button', { class: 'btn small primary', type: 'button', text: 'Accetta', onclick: () => acceptFile(f, msg) }), h('button', { class: 'btn small', type: 'button', text: 'Rifiuta', onclick: () => rejectFile(f, msg) }));
   }
-  if (msg.blob && msg.status === 'done') {
+  if (msg.blob && (msg.status === 'done' || (f.isGroup && out && msg.status !== 'failed'))) {
     const url = URL.createObjectURL(msg.blob);
     chat.urls.push(url);
     if (/^image\/(png|jpe?g|gif|webp|avif)$/.test(msg.mime)) card.prepend(h('a', { href: url, download: msg.name }, h('img', { class: 'preview', src: url, alt: msg.name })));
@@ -1269,9 +1593,14 @@ async function getMedia(video) {
 
 async function startCall(f, video) {
   if (S.call) return toast('Chiamata', 'Hai già una chiamata in corso');
-  if (!f.link || !f.link.isOpen) return systemMessage(f, `${f.profile.displayName} deve essere online per una chiamata.`);
+  if (!isDirect(f) && f.profile.online && f.profile.bg) {
+    if (!(await ringAndWait(f, video))) return;
+    if (S.call) return toast('Chiamata', 'Hai già una chiamata in corso');
+  }
+  if (!isDirect(f)) return systemMessage(f, `${f.profile.displayName} deve essere online per una chiamata.`);
   const chat = openChat(f);
-  const call = (S.call = { f, chat, link: f.link, id: C.randomId(), video, dir: 'out', phase: 'ringing', local: null });
+  // squillano tutti i dispositivi dell'amico: link si sa solo quando uno risponde
+  const call = (S.call = { f, chat, link: null, id: C.randomId(), video, dir: 'out', phase: 'ringing', local: null });
   showCallArea(call, 'Avvio...');
   try {
     call.local = await getMedia(video);
@@ -1286,30 +1615,79 @@ async function startCall(f, video) {
   startRinging(call);
   call.timeout = setTimeout(() => S.call === call && call.phase === 'ringing' && endCall(true, 'noanswer'), 45000);
   sendPayload(f, { k: 'call', action: 'invite', callId: call.id, video }, { p2pOnly: true });
+  // se l'amico ha la finestra nascosta, la notifica push lo avvisa (il server decide)
+  wsSend({ t: 'notify', to: f.profile.username, kind: video ? 'video' : 'call' });
 }
 
-function onCallSignal(f, p) {
+// L'amico ha Trillo in background sul telefono: gli mandiamo una notifica di chiamata
+// e aspettiamo che apra l'app (allora si ricrea il collegamento P2P).
+async function ringAndWait(f, video) {
+  if (f.ringing) return false;
+  f.ringing = true;
+  try {
+    openChat(f);
+    let r;
+    try {
+      r = await request({ t: 'ring', to: f.profile.username, video }, 'ring-result');
+    } catch {}
+    if (!r || !r.pushed) {
+      await systemMessage(f, `${f.profile.displayName} ha Trillo in background e non ha attivato le notifiche: non posso farlo squillare.`);
+      return false;
+    }
+    await systemMessage(f, `📳 ${f.profile.displayName} ha Trillo in background: l'ho avvisato con una notifica, aspetto che apra l'app...`);
+    sounds.play('ring');
+    const until = Date.now() + 45000;
+    while (Date.now() < until && !S.stopped) {
+      if (isDirect(f)) return true;
+      await new Promise((ok) => setTimeout(ok, 500));
+    }
+    await systemMessage(f, `${f.profile.displayName} non ha aperto l'app in tempo.`);
+    return false;
+  } finally {
+    f.ringing = false;
+  }
+}
+
+function onCallSignal(f, p, link) {
   const call = S.call;
+  const reply = (action) => sendPayload(f, { k: 'call', action, callId: p.callId }, { p2pOnly: true, link });
   if (p.action === 'invite') {
-    if (call) return sendPayload(f, { k: 'call', action: 'busy', callId: p.callId }, { p2pOnly: true });
+    if (call) return reply('busy');
     const chat = openChat(f);
-    const c = (S.call = { f, chat, link: f.link, id: p.callId, video: !!p.video, dir: 'in', phase: 'ringing', local: null });
+    const c = (S.call = { f, chat, link, id: p.callId, video: !!p.video, dir: 'in', phase: 'ringing', local: null });
     showCallArea(c, `${f.profile.displayName} ti sta chiamando${p.video ? ' (video)' : ''}...`);
     startRinging(c);
     c.timeout = setTimeout(() => S.call === c && c.phase === 'ringing' && endCall(false, 'missed'), 50000);
     if (document.hidden) notify(f.profile.displayName, p.video ? '📹 Videochiamata in arrivo' : '📞 Chiamata in arrivo', f);
     return;
   }
-  if (!call || call.f !== f || call.id !== p.callId) return;
+  if (!call || call.f !== f || call.id !== p.callId) {
+    if (p.action === 'accept') reply('taken'); // ha risposto a una chiamata gia' chiusa
+    return;
+  }
+  if (call.link && call.link !== link) {
+    if (p.action === 'accept') reply('taken'); // ha gia' risposto un altro dispositivo
+    return;
+  }
   if (p.action === 'accept' && call.dir === 'out' && call.phase === 'ringing') {
     call.phase = 'active';
+    call.link = link;
+    stopOthers(call, link);
+    if (link.remoteStream) onTrack(f, { stream: link.remoteStream }, link);
     stopRinging(call);
     clearTimeout(call.timeout);
     call.link.addMedia(call.local);
     activateCall(call);
-  } else if (p.action === 'reject') endCall(false, 'rejected');
-  else if (p.action === 'busy') endCall(false, 'busy');
+  } else if (p.action === 'reject' || p.action === 'busy') {
+    stopOthers(call, link);
+    endCall(false, p.action === 'busy' ? 'busy' : 'rejected');
+  } else if (p.action === 'taken') endCall(false, 'taken');
   else if (p.action === 'end') endCall(false, call.phase === 'ringing' && call.dir === 'in' ? 'missed' : 'ended');
+}
+
+// Un dispositivo dell'amico ha risposto o rifiutato: gli altri smettono di squillare.
+function stopOthers(call, link) {
+  for (const l of openLinks(call.f)) if (l !== link) sendPayload(call.f, { k: 'call', action: 'taken', callId: call.id }, { p2pOnly: true, link: l });
 }
 
 async function acceptCall(withVideo) {
@@ -1325,7 +1703,7 @@ async function acceptCall(withVideo) {
     try {
       call.local = await getMedia(false);
     } catch {
-      sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true });
+      sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true, link: call.link });
       return endCall(false, 'rejected', 'Non riesco ad accedere al microfono.');
     }
   }
@@ -1333,7 +1711,7 @@ async function acceptCall(withVideo) {
   $('.local-video', call.chat.el).srcObject = withVideo ? call.local : null;
   call.link.addMedia(call.local);
   call.phase = 'active';
-  sendPayload(call.f, { k: 'call', action: 'accept', callId: call.id }, { p2pOnly: true });
+  sendPayload(call.f, { k: 'call', action: 'accept', callId: call.id }, { p2pOnly: true, link: call.link });
   activateCall(call);
 }
 
@@ -1344,9 +1722,11 @@ function activateCall(call) {
   showCallArea(call, `In chiamata con ${call.f.profile.displayName}`);
 }
 
-function onTrack(f, { stream }) {
+function onTrack(f, { stream }, link) {
+  // puo' arrivare prima dell'"accept": la riprendiamo quando si sa chi ha risposto
+  link.remoteStream = stream;
   const call = S.call;
-  if (!call || call.f !== f) return;
+  if (!call || call.link !== link) return;
   const v = $('.remote-video', call.chat.el);
   if (v.srcObject !== stream) v.srcObject = stream;
   if (stream.getVideoTracks().length) call.chat.el.querySelector('.call-area').classList.remove('audio-only');
@@ -1354,6 +1734,7 @@ function onTrack(f, { stream }) {
 }
 
 function showCallArea(call, text) {
+  keepAwake(true);
   const el = call.chat.el;
   const area = $('.call-area', el);
   area.hidden = false;
@@ -1370,7 +1751,7 @@ function showCallArea(call, text) {
         class: 'danger',
         text: 'Rifiuta',
         onclick: () => {
-          sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true });
+          sendPayload(call.f, { k: 'call', action: 'reject', callId: call.id }, { p2pOnly: true, link: call.link });
           endCall(false, 'declined');
         },
       })
@@ -1398,6 +1779,7 @@ function showCallArea(call, text) {
 }
 
 function hideCallArea(chat) {
+  keepAwake(false);
   const area = $('.call-area', chat.el);
   area.hidden = true;
   $('.remote-video', area).srcObject = null;
@@ -1419,9 +1801,10 @@ async function endCall(notifyPeer, reason, extra) {
   stopRinging(call);
   clearTimeout(call.timeout);
   clearInterval(call.ticker);
-  if (notifyPeer) sendPayload(call.f, { k: 'call', action: 'end', callId: call.id }, { p2pOnly: true }).catch(() => {});
+  if (notifyPeer) sendPayload(call.f, { k: 'call', action: 'end', callId: call.id }, { p2pOnly: true, link: call.link }).catch(() => {});
   if (call.local) call.local.getTracks().forEach((t) => t.stop());
   if (call.link && !call.link.closed) call.link.removeMedia();
+  for (const l of call.f.links.values()) l.remoteStream = null;
   if (S.chats.has(call.f.profile.username)) hideCallArea(call.chat);
   sounds.play('hangup');
   const kind = call.video ? 'Videochiamata' : 'Chiamata vocale';
@@ -1435,6 +1818,7 @@ async function endCall(notifyPeer, reason, extra) {
     busy: `📞 ${call.f.profile.displayName} è già in un'altra chiamata`,
     missed: `📞 ${kind} persa da ${call.f.profile.displayName}`,
     cancelled: `📞 ${kind} annullata`,
+    taken: `📞 ${kind} gestita da un altro dispositivo`,
   };
   const msg = { id: C.randomId(), peer: call.f.profile.username, dir: 'sys', ts: Date.now(), type: 'call', text: texts[reason] || texts.ended };
   await S.store.addMessage(msg);
@@ -1443,8 +1827,542 @@ async function endCall(notifyPeer, reason, extra) {
   if (extra) systemMessage(call.f, extra);
 }
 
+// ======================================================================= gruppi
+// Un gruppo ha un proprietario (chi lo crea) e una chiave AES-256 per ogni
+// "epoca". Il proprietario la mette in una busta per ogni membro, sigillata con
+// la chiave della loro amicizia (ibrida post-quantistica quando attiva), e le
+// deposita sul server: ogni dispositivo del membro la trova al collegamento,
+// anche se era offline. I messaggi viaggiano cifrati con la chiave del gruppo
+// nella coda del server, una copia per membro, cancellata alla consegna.
+// Ogni cambio di membri o nome = nuova epoca = nuova chiave.
+const gpeer = (gid) => 'g:' + gid;
+const groupByPeer = (peer) => S.groups.get(peer.slice(2));
+const envAad = (gid, epoch, owner, member) => `gk:${gid}:${epoch}:${owner}>${member}`;
+
+function selfKey() {
+  if (!S.selfKey) S.selfKey = C.deriveSelfKey(S.session.privateKey, me(), S.me.publicKey, S.session.pqSeed, S.me.pqPublicKey);
+  return S.selfKey;
+}
+
+function memberName(g, u, fallback) {
+  if (u === me()) return S.me?.displayName || 'Tu';
+  const f = S.friends.get(u);
+  if (f) return f.profile.displayName;
+  const m = g.view.members.find((x) => x.username === u);
+  return m ? m.displayName : fallback || u;
+}
+
+async function onGroupState(view) {
+  let g = S.groups.get(view.gid);
+  if (!g) {
+    g = { isGroup: true, gid: view.gid, view, keys: new Map(), epochMembers: new Map(), info: null, pq: false, unread: 0, profile: { username: gpeer(view.gid), displayName: 'Gruppo', status: 'online', online: true, psm: '' } };
+    S.groups.set(view.gid, g);
+  }
+  g.view = view;
+  // apriamo le buste che non abbiamo ancora aperto (dalla piu' vecchia)
+  for (const e of Object.keys(view.env).map(Number).sort((a, b) => a - b)) {
+    if (g.keys.has(e)) continue;
+    try {
+      const { info, key, pq } = await openEnvelope(view, e, view.env[e]);
+      g.keys.set(e, key);
+      g.epochMembers.set(e, info.members);
+      if (!g.info || e >= g.info.epoch) {
+        g.info = info;
+        g.pq = pq;
+      }
+    } catch (err) {
+      console.warn('busta del gruppo non valida', view.gid, e, err.message);
+    }
+  }
+  if (g.info) {
+    g.profile.displayName = g.info.name;
+    const names = (await S.store.get('convNames')) || {};
+    if (names[g.profile.username] !== g.info.name) {
+      names[g.profile.username] = g.info.name;
+      await S.store.set('convNames', names);
+    }
+  }
+  g.profile.psm = view.members.map((m) => (m.username === me() ? 'tu' : m.displayName)).join(', ');
+  // qualcuno e' uscito: il proprietario genera subito una chiave nuova
+  if (view.owner === me() && view.rekey && !g.rekeying) rekeyGroup(g).catch((e) => console.warn('rekey', e));
+  await retryPending(view.gid);
+  renderContacts();
+  updateChatHeader(g);
+}
+
+async function openEnvelope(view, epoch, sealed) {
+  const owner = view.owner;
+  const aad = envAad(view.gid, epoch, owner, me());
+  let p;
+  if (owner === me()) {
+    const sk = await selfKey();
+    p = await C.open(sk.key, sealed, aad);
+  } else {
+    const f = S.friends.get(owner);
+    if (!f) throw new Error('il proprietario non è tra gli amici');
+    p = await openFrom(f, sealed, aad);
+  }
+  if (p.k !== 'group-key' || p.gid !== view.gid || p.epoch !== epoch || p.owner !== owner || !Array.isArray(p.members) || !p.members.includes(me()))
+    throw new Error('contenuto inatteso');
+  const raw = C.b64.dec(p.key);
+  const key = await C.importGroupKey(raw);
+  raw.fill(0);
+  return { key, pq: C.sealedVersion(sealed) === 2, info: { epoch, name: String(p.name || 'Gruppo').slice(0, 64), members: p.members.map(String) } };
+}
+
+// Solo il proprietario: nuova chiave, una busta per membro (lui compreso, per i
+// suoi altri dispositivi), poi il server aggiorna l'elenco e avvisa tutti.
+async function publishGroup(type, gid, epoch, name, members) {
+  const raw = C.newGroupKeyRaw();
+  const payload = { k: 'group-key', gid, epoch, owner: me(), key: C.b64.enc(raw), name, members };
+  raw.fill(0);
+  const env = {};
+  for (const u of members) {
+    const aad = envAad(gid, epoch, me(), u);
+    if (u === me()) {
+      const sk = await selfKey();
+      env[u] = await C.seal(sk.key, payload, aad, sk.version);
+    } else {
+      const f = S.friends.get(u);
+      if (!f) throw new Error(`${u} non è più tra i tuoi amici`);
+      env[u] = await sealFor(f, payload, aad);
+    }
+  }
+  payload.key = null;
+  const res = await request({ t: type, gid, epoch, members, env });
+  if (res.error) throw new Error(res.error);
+}
+
+async function rekeyGroup(g, { name, members } = {}) {
+  g.rekeying = true;
+  try {
+    // dopo un'uscita vale l'elenco del server (chi e' uscito non c'e' piu')
+    members = members || g.view.members.map((m) => m.username).filter((u) => u === me() || S.friends.has(u));
+    await publishGroup('group-update', g.gid, g.view.epoch + 1, name || g.info?.name || 'Gruppo', members);
+  } finally {
+    g.rekeying = false;
+  }
+}
+
+async function onGroupRemoved(gid, closed) {
+  const g = S.groups.get(gid);
+  if (!g) return;
+  await systemMessage(g, closed ? 'Il gruppo è stato chiuso.' : 'Non fai più parte di questo gruppo.');
+  S.groups.delete(gid);
+  const chat = S.chats.get(g.profile.username);
+  if (chat) closeChat(chat);
+  renderContacts();
+  toast(g.profile.displayName, closed ? 'Il gruppo è stato chiuso' : 'Non fai più parte del gruppo');
+}
+
+async function sendGroupMessage(g, msg, obj) {
+  const epoch = g.view.epoch;
+  const key = g.keys.get(epoch);
+  if (!key) {
+    await setStatus(msg, 'failed');
+    return systemMessage(g, 'La chiave del gruppo non è ancora arrivata: riprova tra poco.');
+  }
+  const data = await C.sealGroup(key, g.gid, epoch, me(), obj);
+  if (!wsSend({ t: 'group-relay', gid: g.gid, id: obj.id, data })) await setStatus(msg, 'failed');
+}
+
+async function sendGroupFile(g, file) {
+  if (file.size > MAX_GROUP_FILE) return systemMessage(g, `“${file.name}” è troppo grande per un gruppo (massimo 2 MB).`);
+  if (!file.size) return;
+  const msg = { id: C.randomId(), peer: g.profile.username, dir: 'out', ts: Date.now(), type: 'file', name: file.name, size: file.size, mime: file.type || 'application/octet-stream', status: 'sending', blob: file };
+  await S.store.addMessage(msg);
+  appendMessage(S.chats.get(g.profile.username), msg);
+  const data = await C.blobToB64(file);
+  await sendGroupMessage(g, msg, { k: 'file', id: msg.id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, data });
+}
+
+async function onGroupIncoming(it) {
+  const g = S.groups.get(it.gid);
+  const epoch = C.groupEpochOf(it.data);
+  if (epoch === null) return;
+  const key = g && g.keys.get(epoch);
+  if (!key) return addPending(it);
+  let p;
+  try {
+    p = await C.openGroup(key, it.gid, it.from, it.data);
+  } catch {
+    return console.warn('messaggio di gruppo non decifrabile scartato');
+  }
+  // il mittente deve far parte del gruppo secondo il proprietario, per quell'epoca
+  if (!(g.epochMembers.get(epoch) || []).includes(it.from)) return console.warn('mittente fuori dal gruppo scartato');
+  const base = { id: String(p.id), peer: g.profile.username, dir: 'in', from: it.from, fromName: memberName(g, it.from), ts: Number(p.ts) || Date.now() };
+  let msg;
+  if (p.k === 'msg') msg = { ...base, type: 'text', text: String(p.text) };
+  else if (p.k === 'voice') msg = { ...base, type: 'voice', blob: C.b64ToBlob(p.data, p.mime), duration: p.duration };
+  else if (p.k === 'file') {
+    const blob = C.b64ToBlob(p.data, p.mime || 'application/octet-stream');
+    msg = { ...base, type: 'file', name: String(p.name).slice(0, 200), size: blob.size, mime: blob.type, status: 'done', blob };
+  } else if (p.k === 'react') return applyReaction(g.profile.username, it.from, p);
+  else return;
+  if (await S.store.addMessage(msg)) onNewIncoming(g, msg);
+}
+
+// Messaggi arrivati prima della chiave (es. busta non ancora aperta): li teniamo
+// da parte, cifrati, e riproviamo quando arriva la chiave giusta.
+async function addPending(it) {
+  const list = (await S.store.get('gpending')) || [];
+  if (list.some((x) => x.id === it.id && x.gid === it.gid)) return;
+  list.push(it);
+  await S.store.set('gpending', list.slice(-300));
+}
+
+async function retryPending(gid) {
+  const list = (await S.store.get('gpending')) || [];
+  const g = S.groups.get(gid);
+  if (!g || !list.length) return;
+  const ready = list.filter((it) => it.gid === gid && g.keys.has(C.groupEpochOf(it.data)));
+  if (!ready.length) return;
+  // quelle troppo vecchie (epoca non piu' disponibile) le lasciamo scadere
+  await S.store.set('gpending', list.filter((it) => !ready.includes(it)));
+  for (const it of ready.sort((a, b) => a.ts - b.ts)) await onGroupIncoming(it).catch((e) => console.warn(e));
+}
+
+function updateGroupHeader(g, chat) {
+  const el = chat.el;
+  const n = g.view.members.length;
+  $('.title', el).textContent = `${g.profile.displayName} - Gruppo`;
+  $('.titlebar', el).dataset.status = 'online';
+  $('.peer-name', el).textContent = `👪 ${g.profile.displayName} (${n} persone)`;
+  $('.peer-psm', el).textContent = g.profile.psm;
+  const av = $('.avatar', el);
+  av.classList.add('group');
+  paintAvatar(av, g.profile.username, g.profile.displayName);
+  av.dataset.status = 'online';
+  const ls = $('.link-state', el);
+  const ready = g.keys.has(g.view.epoch);
+  ls.textContent = (ready ? '🔒 gruppo cifrato' : '⏳ in attesa della chiave') + (ready && g.pq ? ' · 🛡️ PQ' : '');
+  ls.className = 'link-state';
+  ls.title = ready
+    ? `Messaggi cifrati end-to-end con la chiave del gruppo (epoca ${g.view.epoch}), che il server non conosce.` + (g.pq ? ' Chiave ricevuta con cifratura ibrida post-quantistica (P-256 + ML-KEM-768).' : '')
+    : 'La chiave del gruppo arriverà appena chi l\'ha creato sarà online';
+  $('[data-act=file]', el).disabled = !ready;
+  $('[data-act=file]', el).title = 'Invia file (fino a 2 MB nei gruppi)';
+}
+
+// Crea un gruppo (g = null) o cambia nome/membri di uno esistente.
+function editGroup(g) {
+  const friends = [...S.friends.values()].sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName));
+  if (!g && !friends.length) return modal('Nuovo gruppo', (b) => b.append(h('p', { text: 'Per creare un gruppo devi prima avere degli amici: i gruppi si fanno con le persone della tua lista.' })));
+  const current = new Set(g ? g.view.members.map((m) => m.username) : []);
+  modal(g ? 'Modifica gruppo' : 'Nuovo gruppo', (body, close) => {
+    const name = h('input', { class: 'link-box', maxlength: 64, placeholder: 'Nome del gruppo', value: g ? g.profile.displayName : '' });
+    const checks = new Map();
+    const list = h('div', { class: 'contacts', style: 'max-height:240px' });
+    for (const f of friends) {
+      const cb = h('input', { type: 'checkbox', value: f.profile.username });
+      cb.checked = current.has(f.profile.username);
+      checks.set(f.profile.username, cb);
+      list.append(h('label', { class: 'contact' }, cb, h('span', { class: 'c-name', text: f.profile.displayName })));
+    }
+    // membri che non sono (piu') nostri amici: si possono solo togliere
+    for (const m of g ? g.view.members : []) {
+      if (m.username === me() || checks.has(m.username)) continue;
+      const cb = h('input', { type: 'checkbox', value: m.username, checked: true, disabled: true });
+      list.append(h('label', { class: 'contact offline', title: 'Non è più tra i tuoi amici: verrà tolto' }, cb, h('span', { class: 'c-name', text: m.displayName + ' (non amico)' })));
+    }
+    const err = h('p', { class: 'error' });
+    body.append(
+      h('p', { text: g ? 'Ogni modifica genera una chiave nuova: chi esce non potrà leggere i messaggi successivi.' : 'Scegli il nome e gli amici da aggiungere. Potranno scriversi tra loro anche se non sono amici fra di loro.' }),
+      name,
+      h('p', { class: 'hint', text: 'Il nome del gruppo è cifrato: il server vede solo chi ne fa parte.' }),
+      list,
+      err,
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { class: 'btn', type: 'button', text: 'Annulla', onclick: close }),
+        h('button', {
+          class: 'btn primary',
+          type: 'button',
+          text: g ? 'Salva' : 'Crea gruppo',
+          onclick: async (e) => {
+            const nm = name.value.trim();
+            const members = [me(), ...[...checks].filter(([, cb]) => cb.checked).map(([u]) => u)];
+            if (!nm) return (err.textContent = 'Dai un nome al gruppo');
+            if (members.length < 2) return (err.textContent = 'Scegli almeno un amico');
+            e.target.disabled = true;
+            try {
+              if (g) await rekeyGroup(g, { name: nm, members });
+              else {
+                const gid = C.b64.enc(C.randomBytes(18));
+                await publishGroup('group-create', gid, 1, nm, members);
+                const ng = S.groups.get(gid);
+                if (ng) await systemMessage(ng, `Hai creato il gruppo “${nm}”.`);
+                if (ng) openChat(ng);
+              }
+              close();
+            } catch (ex) {
+              err.textContent = ex.message;
+              e.target.disabled = false;
+            }
+          },
+        })
+      )
+    );
+    setTimeout(() => name.focus(), 50);
+  });
+}
+
+function showGroupInfo(g) {
+  modal(g.profile.displayName, (body, close) => {
+    const owner = g.view.owner === me();
+    const signed = new Set(g.info ? g.info.members : []);
+    const list = h('div', { class: 'member-list' });
+    for (const m of g.view.members) {
+      const friend = S.friends.has(m.username);
+      list.append(
+        h(
+          'div',
+          { class: 'member' },
+          h('span', { text: (m.username === g.view.owner ? '👑 ' : '') + (m.username === me() ? `${m.displayName} (tu)` : m.displayName) }),
+          h('span', { class: 'hint', text: `@${m.username}` + (m.username === me() ? '' : friend ? ' · amico' : ' · non nella tua lista') }),
+          signed.has(m.username) ? null : h('span', { class: 'warn-text', text: ' ⚠️ senza chiave' })
+        )
+      );
+    }
+    const extra = g.view.members.filter((m) => !signed.has(m.username));
+    body.append(
+      h('p', { text: `${g.view.members.length} persone. Il gruppo è gestito da ${memberName(g, g.view.owner)}.` }),
+      list,
+      extra.length && g.info
+        ? h('p', { class: 'warn-text', text: 'Alcune persone risultano nel gruppo sul server ma non hanno ricevuto la chiave da chi lo gestisce: non possono leggere i messaggi.' })
+        : null,
+      h('p', {
+        class: 'hint',
+        text: g.pq
+          ? '🛡️ La chiave del gruppo (AES-256) ti è arrivata con cifratura ibrida post-quantistica P-256 + ML-KEM-768. Cambia a ogni modifica del gruppo.'
+          : '🔒 La chiave del gruppo (AES-256) ti è arrivata cifrata end-to-end. La protezione post-quantistica si attiva quando tu e chi gestisce il gruppo avete entrambi la versione aggiornata.',
+      }),
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', {
+          class: 'btn',
+          text: 'Cancella cronologia',
+          onclick: async () => {
+            if (!(await confirmBox('Cancellare la cronologia di questo gruppo da questo dispositivo?'))) return;
+            await S.store.clearHistory(g.profile.username);
+            const c = S.chats.get(g.profile.username);
+            if (c) loadHistory(c);
+          },
+        }),
+        owner ? h('button', { class: 'btn', text: 'Modifica', onclick: () => editGroup(g) }) : null,
+        h('button', {
+          class: 'btn danger',
+          text: owner ? 'Chiudi il gruppo' : 'Esci dal gruppo',
+          onclick: async () => {
+            if (!(await confirmBox(owner ? 'Chiudere il gruppo per tutti? I messaggi restano solo nelle cronologie di ciascuno.' : 'Uscire dal gruppo?'))) return;
+            wsSend({ t: 'group-leave', gid: g.gid });
+          },
+        })
+      )
+    );
+  });
+}
+
+// ======================================================================= reazioni
+// Funzionano nelle chat a due e nei gruppi: viaggiano cifrate come i messaggi.
+function showReactionPicker(chat, btn) {
+  document.querySelectorAll('.react-picker').forEach((x) => x.remove());
+  const picker = h(
+    'div',
+    { class: 'react-picker' },
+    REACTIONS.map((em) =>
+      h('button', {
+        type: 'button',
+        text: em,
+        onclick: (e) => {
+          e.stopPropagation();
+          picker.remove();
+          toggleReaction(chat, btn.dataset.id, em);
+        },
+      })
+    )
+  );
+  btn.closest('.msg').append(picker);
+  setTimeout(() => addEventListener('pointerdown', (e) => !picker.contains(e.target) && picker.remove(), { once: true }), 0);
+}
+
+async function toggleReaction(chat, id, emoji) {
+  const msg = await S.store.getMessage(id);
+  if (!msg || msg.peer !== chat.f.profile.username) return;
+  const on = !(msg.reactions?.[emoji] || []).includes(me());
+  await setReaction(msg, me(), emoji, on);
+  const p = { k: 'react', ref: id, emoji, on, ts: Date.now() };
+  const f = chat.f;
+  if (f.isGroup) {
+    const key = f.keys.get(f.view.epoch);
+    if (key) wsSend({ t: 'group-relay', gid: f.gid, id: C.randomId(), data: await C.sealGroup(key, f.gid, f.view.epoch, me(), { ...p, id: C.randomId() }) });
+  } else sendPayload(f, p);
+}
+
+async function applyReaction(peer, from, p) {
+  if (!REACTIONS.includes(p.emoji) || typeof p.ref !== 'string') return;
+  const msg = await S.store.getMessage(p.ref);
+  // solo messaggi della stessa conversazione: niente reazioni "trasversali"
+  if (!msg || msg.peer !== peer) return;
+  await setReaction(msg, from, p.emoji, !!p.on);
+}
+
+async function setReaction(msg, user, emoji, on) {
+  const r = (msg.reactions = msg.reactions || {});
+  const list = new Set(r[emoji] || []);
+  on ? list.add(user) : list.delete(user);
+  r[emoji] = [...list];
+  if (!r[emoji].length) delete r[emoji];
+  await S.store.updateMessage(msg);
+  refreshMessage(msg);
+}
+
+// ======================================================================= ricerca
+// Il server non ha i messaggi in chiaro: si cerca nello storico locale
+// (IndexedDB) di questo dispositivo, tra testi, nomi dei file, vocali e link.
+async function convName(peer) {
+  if (peer.startsWith('g:')) {
+    const g = groupByPeer(peer);
+    if (g) return '👪 ' + g.profile.displayName;
+    const names = (await S.store.get('convNames')) || {};
+    return '👪 ' + (names[peer] || 'Gruppo');
+  }
+  return S.friends.get(peer)?.profile.displayName || peer;
+}
+
+function highlight(text, terms, width = 70) {
+  // mappa tra il testo normalizzato (senza accenti) e quello originale
+  let norm = '';
+  const map = [];
+  for (let i = 0; i < text.length; i++) {
+    const n = normalize(text[i]);
+    for (let j = 0; j < n.length; j++) map.push(i);
+    norm += n;
+  }
+  const ranges = [];
+  for (const t of terms) {
+    let at = norm.indexOf(t);
+    while (at >= 0 && t) {
+      ranges.push([map[at], map[at + t.length - 1] + 1]);
+      at = norm.indexOf(t, at + t.length);
+    }
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const first = ranges.length ? ranges[0][0] : 0;
+  const start = Math.max(0, first - width);
+  const end = Math.min(text.length, first + width * 2);
+  const frag = document.createDocumentFragment();
+  if (start > 0) frag.append('…');
+  let pos = start;
+  for (const [a, b] of ranges) {
+    if (b <= pos || a >= end) continue;
+    if (a > pos) frag.append(text.slice(pos, a));
+    frag.append(h('mark', { text: text.slice(Math.max(a, pos), Math.min(b, end)) }));
+    pos = Math.min(b, end);
+  }
+  if (pos < end) frag.append(text.slice(pos, end));
+  if (end < text.length) frag.append('…');
+  return frag;
+}
+
+function openSearch({ q = '', peer = '' } = {}) {
+  modal('Cerca nei messaggi', async (body, close) => {
+    body.closest('.modal-window').classList.add('wide');
+    const input = h('input', { class: 'link-box search-input', type: 'search', placeholder: 'Parole, nomi di file, link...', value: q, 'aria-label': 'Cerca' });
+    const kind = h(
+      'select',
+      { 'aria-label': 'Tipo' },
+      h('option', { value: 'all', text: 'Tutto' }),
+      h('option', { value: 'text', text: 'Messaggi' }),
+      h('option', { value: 'file', text: 'File e vocali' }),
+      h('option', { value: 'link', text: 'Link' })
+    );
+    const where = h('select', { 'aria-label': 'Conversazione' }, h('option', { value: '', text: 'Tutte le conversazioni' }));
+    for (const g of [...S.groups.values()].sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName)))
+      where.append(h('option', { value: g.profile.username, text: '👪 ' + g.profile.displayName }));
+    for (const f of [...S.friends.values()].sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName)))
+      where.append(h('option', { value: f.profile.username, text: f.profile.displayName }));
+    where.value = peer;
+    const results = h('div', { class: 'search-results' });
+    const count = h('p', { class: 'hint' });
+    body.append(input, h('div', { class: 'search-filters' }, kind, where), count, results);
+    let seq = 0;
+    const run = async () => {
+      const my = ++seq;
+      const text = input.value.trim();
+      if (!text && kind.value === 'all') {
+        results.textContent = '';
+        count.textContent = '🔒 La ricerca avviene solo su questo dispositivo: il server non ha i tuoi messaggi.';
+        return;
+      }
+      const found = await S.store.search(text, { kind: kind.value, peer: where.value || null });
+      if (my !== seq) return;
+      const terms = normalize(text).split(/\s+/).filter(Boolean);
+      results.textContent = '';
+      count.textContent = found.length ? (found.length >= 200 ? 'Più di 200 risultati, ecco i più recenti:' : found.length === 1 ? '1 risultato' : `${found.length} risultati`) : 'Nessun risultato su questo dispositivo.';
+      const names = new Map();
+      for (const m of found) {
+        if (!names.has(m.peer)) names.set(m.peer, await convName(m.peer));
+        if (my !== seq) return;
+        const conv = names.get(m.peer);
+        const g = m.peer.startsWith('g:') ? groupByPeer(m.peer) : null;
+        const who = m.dir === 'out' ? 'Tu' : m.dir === 'sys' ? '' : g ? memberName(g, m.from, m.fromName) : m.fromName || conv;
+        const icon = m.type === 'file' ? '📎 ' : m.type === 'voice' ? '🎤 ' : m.type === 'meet' ? '👥 ' : '';
+        const txt = m.type === 'file' ? `${m.name} (${fmtSize(m.size || 0)})` : m.type === 'voice' ? 'Messaggio vocale' : m.type === 'meet' ? 'Invito a una riunione' : m.text || '';
+        const date = new Date(m.ts).toLocaleString('it-IT', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        results.append(
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'search-hit',
+              onclick: () => {
+                close();
+                jumpTo(m.peer, m.id);
+              },
+            },
+            h('div', { class: 'hit-head' }, h('b', { text: conv }), who && who !== conv ? h('span', { text: ' · ' + who }) : null, h('span', { class: 'hit-date', text: date })),
+            h('div', { class: 'hit-text' }, icon, highlight(txt, terms))
+          )
+        );
+      }
+    };
+    let timer;
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(run, 150);
+    });
+    kind.addEventListener('change', run);
+    where.addEventListener('change', run);
+    input.addEventListener('keydown', (e) => e.key === 'Enter' && results.querySelector('.search-hit')?.click());
+    setTimeout(() => input.focus(), 50);
+    run();
+  }).then(() => $('#modal .modal-window').classList.remove('wide'));
+}
+
+async function jumpTo(peer, id) {
+  const conv = peer.startsWith('g:') ? groupByPeer(peer) : S.friends.get(peer);
+  if (!conv) return toast('Ricerca', 'Questa conversazione non è più nella tua lista');
+  const chat = openChat(conv);
+  await chat.loaded;
+  let el = $(`.messages [data-id="${CSS.escape(id)}"]`, chat.el);
+  if (!el) {
+    // messaggio piu' vecchio degli ultimi 200: carichiamo tutta la cronologia
+    chat.full = true;
+    await (chat.loaded = loadHistory(chat));
+    el = $(`.messages [data-id="${CSS.escape(id)}"]`, chat.el);
+  }
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.remove('hit');
+  void el.offsetWidth;
+  el.classList.add('hit');
+}
+
 // ======================================================================= riunioni
-const validMeetUrl = (u) => typeof u === 'string' && new RegExp('^' + location.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/meet\\.html#[A-Za-z0-9_-]{16,32}\\.[A-Za-z0-9_-]{16,64}$').test(u);
+const validMeetUrl = (u) => typeof u === 'string' && new RegExp('^' + (location.origin + BASE).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + 'meet\\.html#[A-Za-z0-9_-]{16,32}\\.[A-Za-z0-9_-]{16,64}$').test(u);
 
 // La riunione e' ospitata da questo browser: si apre in una nuova scheda che
 // fa da "centrale" per audio, video e chat. Gli amici scelti ricevono il link
@@ -1477,7 +2395,7 @@ function createMeeting(preselect) {
           onclick: () => {
             const room = C.b64.enc(C.randomBytes(16));
             const secret = C.b64.enc(C.randomBytes(18));
-            const url = `${location.origin}/meet.html#${room}.${secret}`;
+            const url = `${location.origin}${BASE}meet.html#${room}.${secret}`;
             localStorage.setItem('trillo.host.' + room, '1');
             window.open(url, '_blank');
             const invited = [...checks].filter(([, cb]) => cb.checked).map(([f]) => f);
@@ -1515,7 +2433,7 @@ function showFriendInfo(f) {
     const num = await C.safetyNumber(S.me.publicKey, f.profile.publicKey);
     const pins = (await S.store.get('pins')) || {};
     const pin = pins[f.profile.username];
-    const direct = f.link && f.link.isOpen;
+    const direct = isDirect(f);
     body.append(
       h('p', {}, h('b', { text: f.profile.displayName }), ` (@${f.profile.username})`),
       h('p', { text: 'Numero di sicurezza della vostra conversazione:' }),
@@ -1523,6 +2441,11 @@ function showFriendInfo(f) {
       h('p', { class: 'hint', text: 'Confrontatelo di persona o al telefono: se è uguale su entrambi i dispositivi, nessuno si è messo in mezzo.' }),
       pin && pin.verified ? h('p', { class: 'ok-text', text: '✓ Chiave verificata tramite il link d\'invito' }) : null,
       h('p', { text: direct ? '🔒 Connessione diretta P2P attiva' : '🔒 Connessione diretta non attiva: i messaggi passano cifrati dal server' }),
+      h('p', {
+        text: f.key2
+          ? '🛡️ Cifratura post-quantistica attiva: messaggi, file, vocali e segnali delle chiamate usano una chiave ibrida P-256 + ML-KEM-768.'
+          : '⚠️ Cifratura post-quantistica non ancora attiva con questo amico (si attiva da sola quando entrambi usate la versione aggiornata).',
+      }),
       h(
         'div',
         { class: 'actions' },
@@ -1610,12 +2533,202 @@ function toast(title, text, onclick) {
 
 function notify(title, body, f) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (S.pushOn) return; // ci pensa la notifica push del server (stesso avviso, niente doppioni)
   try {
-    const n = new Notification(title, { body: String(body).slice(0, 120), icon: '/icon-192.png', tag: 'trillo-' + f.profile.username });
+    const n = new Notification(title, { body: String(body).slice(0, 120), icon: BASE + 'icon-192.png', tag: 'trillo-' + f.profile.username });
     n.onclick = () => {
       window.focus();
       openChat(f);
       n.close();
     };
   } catch {}
+}
+
+// ======================================================================= app installata e background
+// Su telefono il browser congela le pagine in background: il WebSocket cade e il P2P si ferma.
+// Strategia: quando l'app resta nascosta per un po' chiudiamo il P2P e lo diciamo al server,
+// cosi' gli amici mandano tutto via server (cifrato) e il server ci avvisa con una notifica push.
+// Al ritorno in primo piano ci ricolleghiamo subito.
+const MOBILE = matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+const BG_DELAY = 15000;
+let bgTimer = null;
+
+function setupLifecycle() {
+  document.addEventListener('visibilitychange', onVisibility);
+  addEventListener('online', wakeConnection);
+  addEventListener('pageshow', (e) => e.persisted && wakeConnection());
+  document.addEventListener('resume', wakeConnection); // Page Lifecycle (Chrome Android)
+}
+
+function onVisibility() {
+  clearTimeout(bgTimer);
+  if (document.hidden) {
+    reportVisibility();
+    if (MOBILE) bgTimer = setTimeout(goBackground, BG_DELAY);
+  } else {
+    if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+    leaveBackground();
+    wakeConnection();
+  }
+}
+
+function reportVisibility() {
+  wsSend({ t: 'visibility', hidden: document.hidden, bg: S.bg });
+}
+
+function goBackground() {
+  if (!document.hidden || S.stopped || !S.session) return;
+  // chiamata o file in corso: non tagliamo il P2P, riproviamo piu' tardi
+  const busy = S.call || [...S.friends.values()].some((f) => f.incoming.size || [...f.outgoing.values()].some((o) => !o.settled));
+  if (busy) return (bgTimer = setTimeout(goBackground, BG_DELAY));
+  S.bg = true;
+  reportVisibility();
+  for (const f of S.friends.values()) closeLinks(f);
+}
+
+function leaveBackground() {
+  const was = S.bg;
+  S.bg = false;
+  reportVisibility();
+  if (was && !S.stopped) for (const f of S.friends.values()) if (f.profile.online && !f.profile.bg) sayHello(f);
+}
+
+// Al ritorno: se il socket e' caduto ci ricolleghiamo subito; se sembra aperto lo verifichiamo
+// con un ping (dopo una pausa lunga puo' essere morto senza saperlo).
+function wakeConnection() {
+  if (S.stopped || !S.session) return;
+  const ws = S.ws;
+  if (!ws || ws.readyState >= 2) {
+    clearTimeout(S.reconnTimer);
+    S.wsBackoff = 1000;
+    return connect();
+  }
+  if (ws.readyState !== 1) return;
+  wsSend({ t: 'ping' });
+  clearTimeout(S.pingTimer);
+  S.pingTimer = setTimeout(() => {
+    if (S.ws !== ws || S.stopped) return;
+    S.ws = null;
+    try {
+      ws.close();
+    } catch {}
+    setConn(false);
+    S.wsBackoff = 1000;
+    connect();
+  }, 4000);
+}
+
+function handlePendingHash() {
+  const p = S.pendingHash;
+  if (!p || !S.initialSync || S.stopped) return;
+  S.pendingHash = null;
+  if (p.meet) return $('#btn-meet').click();
+  const f = S.friends.get(p.chat);
+  if (f) openChat(f);
+}
+
+// ---------------------------------------------------------------- notifiche push
+function b64urlToBytes(s) {
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+const sameBytes = (a, b) => a && b && a.byteLength === b.byteLength && new Uint8Array(a).every((x, i) => x === b[i]);
+
+async function pushRegistration() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+  return (await navigator.serviceWorker.getRegistration(BASE)) || null;
+}
+
+async function setupPush() {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || S.stopped) return;
+  try {
+    if (!(await pushRegistration())) return;
+    const reg = await navigator.serviceWorker.ready;
+    const { key } = await fetch(BASE + 'api/push-key').then((r) => r.json());
+    const appKey = b64urlToBytes(key);
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options && sub.options.applicationServerKey && !sameBytes(sub.options.applicationServerKey, appKey)) {
+      await sub.unsubscribe(); // il server ha cambiato chiavi
+      sub = null;
+    }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+    S.pushOn = wsSend({ t: 'push-subscribe', sub: sub.toJSON() });
+  } catch (e) {
+    console.warn('Notifiche push non disponibili:', e.message);
+  }
+}
+
+async function stopPush() {
+  try {
+    const reg = await pushRegistration();
+    const sub = reg && (await reg.pushManager.getSubscription());
+    if (sub) {
+      wsSend({ t: 'push-unsubscribe', endpoint: sub.endpoint });
+      await sub.unsubscribe();
+    }
+  } catch {}
+  S.pushOn = false;
+}
+
+// ---------------------------------------------------------------- installazione
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+function setupInstall() {
+  addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    S.installPrompt = e;
+    let btn = $('#btn-install');
+    if (!btn) {
+      btn = h('button', { id: 'btn-install', class: 'btn icon', type: 'button', title: 'Installa Trillo come app', text: '📲', onclick: installApp });
+      $('#btn-notify').before(btn);
+    }
+    btn.hidden = false;
+  });
+  addEventListener('appinstalled', () => {
+    S.installPrompt = null;
+    const btn = $('#btn-install');
+    if (btn) btn.hidden = true;
+  });
+}
+
+async function installApp() {
+  const p = S.installPrompt;
+  if (!p) return;
+  S.installPrompt = null;
+  p.prompt();
+  await p.userChoice.catch(() => {});
+  const btn = $('#btn-install');
+  if (btn) btn.hidden = true;
+}
+
+function appInfoBox() {
+  const box = h('div', { class: 'hint' });
+  if (isStandalone()) box.append(h('p', { text: '✅ Trillo è installato come app su questo dispositivo.' }));
+  else if (S.installPrompt) box.append(h('p', {}, h('button', { class: 'btn', text: '📲 Installa Trillo come app', onclick: installApp })));
+  else if (isIOS) box.append(h('p', { text: '📲 Per installarlo: in Safari tocca Condividi → “Aggiungi alla schermata Home”. Su iPhone le notifiche funzionano solo dall\'app installata.' }));
+  else box.append(h('p', { text: '📲 Per installarlo: dal menu del browser scegli “Installa app” o “Aggiungi a schermata Home”.' }));
+
+  if (!('Notification' in window) || !('PushManager' in window)) {
+    box.append(h('p', { text: isIOS && !isStandalone() ? '🔕 Notifiche: disponibili dopo aver installato l\'app.' : '🔕 Questo browser non supporta le notifiche push.' }));
+  } else if (S.pushOn) {
+    box.append(h('p', { text: '🔔 Notifiche attive: messaggi, trilli e chiamate ti avvisano anche con l\'app chiusa.' }));
+  } else if (Notification.permission === 'denied') {
+    box.append(h('p', { text: '🔕 Notifiche bloccate: riattivale dalle impostazioni del sito nel browser.' }));
+  } else {
+    box.append(
+      h('p', {}, h('button', {
+        class: 'btn',
+        text: '🔔 Attiva le notifiche',
+        onclick: async (e) => {
+          if ((await Notification.requestPermission()) === 'granted') {
+            $('#btn-notify').hidden = true;
+            await setupPush();
+            e.target.replaceWith(h('span', { text: S.pushOn ? '🔔 Notifiche attive.' : 'Notifiche permesse.' }));
+          }
+        },
+      }))
+    );
+  }
+  return box;
 }

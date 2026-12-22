@@ -51,6 +51,9 @@ async function newUser(browser, name) {
   await A.page.click('.contact >> text=Bob');
   await A.page.waitForSelector('.chat-window .link-state.p2p', { timeout: 20000 });
   log('P2P alice ok');
+  await A.page.waitForSelector('.chat-window .link-state >> text=🛡️ PQ', { timeout: 10000 });
+  await B.page.waitForSelector('.chat-window .link-state >> text=🛡️ PQ', { timeout: 10000 });
+  log('cifratura post-quantistica attiva su entrambi');
 
   await A.page.fill('.chat-window textarea', 'Ciao Bob :) guarda https://example.com');
   await A.page.keyboard.press('Enter');
@@ -102,8 +105,12 @@ async function newUser(browser, name) {
   await A.page.keyboard.press('Enter');
   await A.page.waitForSelector('.msg.out .tick >> text=in coda', { timeout: 10000 });
   log('in coda sul server');
+  await A.page.waitForTimeout(600); // il server salva su disco con 200 ms di ritardo
   const data = fs.readFileSync(process.env.DATA_FILE, 'utf8');
   log('testo in chiaro sul server?', data.includes('offline') || data.includes('Ciao') ? 'SI (ERRORE)' : 'no');
+  const queued = JSON.parse(data).queue.bob || [];
+  if (!queued.length || !queued.every((it) => it.data.startsWith('2.'))) throw new Error('i messaggi in coda non sono cifrati con la chiave ibrida v2');
+  log('in coda con cifratura ibrida v2: si');
   const B2 = await B.ctx.newPage();
   B2.on('pageerror', (e) => log('bob2 PAGEERROR', e.message));
   await B2.goto(BASE);

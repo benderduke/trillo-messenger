@@ -5,20 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Trillo Messenger</title>
   <meta name="theme-color" content="#1e78e0">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Trillo">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <div id="desktop">
 
     <!-- Accesso / registrazione -->
     <section id="auth" class="window auth-window" hidden>
-      <header class="titlebar"><img src="/icon.svg" alt=""> Trillo Messenger</header>
+      <header class="titlebar"><img src="icon.svg" alt=""> Trillo Messenger</header>
       <div class="auth-body">
-        <img class="auth-logo" src="/icon.svg" alt="">
+        <img class="auth-logo" src="icon.svg" alt="">
         <h1>Trillo</h1>
         <p class="tagline">Chiacchiere cifrate, da browser a browser.</p>
         <p id="invite-banner" class="banner" hidden>Hai ricevuto un invito! Accedi o registrati per accettarlo.</p>
@@ -40,15 +44,17 @@
             <input name="password2" type="password" autocomplete="new-password" minlength="8">
           </label>
           <p class="hint reg-only" hidden>La password protegge anche la tua chiave di cifratura: se la perdi, nessuno potrà recuperarla.</p>
+          <p class="hint reg-only" hidden>Creando l'account accetti le <a href="legal.html" target="_blank" rel="noopener">note legali e l'informativa privacy</a>.</p>
           <p id="auth-error" class="error" role="alert"></p>
           <button class="btn primary" type="submit" id="auth-submit">Accedi</button>
         </form>
+        <p class="hint legal-link"><a href="legal.html" target="_blank" rel="noopener">Note legali e privacy</a></p>
       </div>
     </section>
 
     <!-- Lista contatti -->
     <section id="main" class="window main-window" hidden>
-      <header class="titlebar"><img src="/icon.svg" alt=""> Trillo Messenger <span class="spacer"></span><span id="conn-dot" class="conn-dot" title="Connessione"></span></header>
+      <header class="titlebar"><img src="icon.svg" alt=""> Trillo Messenger <span class="spacer"></span><span id="conn-dot" class="conn-dot" title="Connessione"></span></header>
       <div class="me">
         <div id="me-avatar" class="avatar big"></div>
         <div class="me-info">
@@ -65,16 +71,20 @@
         </div>
       </div>
       <div class="toolbar">
-        <button id="btn-add" class="btn small" type="button">➕ Aggiungi amico</button>
+        <button id="btn-add" class="btn small" type="button" title="Aggiungi amico">➕ Amico</button>
+        <button id="btn-group" class="btn small" type="button" title="Nuovo gruppo">👪 Gruppo</button>
         <button id="btn-meet" class="btn small" type="button" title="Riunione con più persone">👥 Riunione</button>
         <span class="spacer"></span>
         <button id="btn-notify" class="btn icon" type="button" title="Notifiche">🔔</button>
         <button id="btn-sound" class="btn icon" type="button" title="Suoni">🔊</button>
         <button id="btn-menu" class="btn icon" type="button" title="Altro">⋯</button>
       </div>
-      <input id="search" class="search" placeholder="Cerca tra gli amici..." aria-label="Cerca">
+      <div class="search-row">
+        <input id="search" class="search" placeholder="Cerca tra amici e gruppi..." aria-label="Cerca tra amici e gruppi">
+        <button id="btn-find" class="btn small" type="button" title="Cerca dentro i messaggi e i file (Ctrl+K)">🔍 Messaggi</button>
+      </div>
       <div id="contacts" class="contacts"></div>
-      <footer class="main-footer">🔒 Le chat restano solo su questo dispositivo</footer>
+      <footer class="main-footer">🔒 Le chat restano solo su questo dispositivo · <a href="legal.html" target="_blank" rel="noopener">Note legali e privacy</a></footer>
     </section>
   </div>
 
@@ -102,6 +112,7 @@
         <button type="button" data-act="meet" title="Chiamata di gruppo / riunione">👥</button>
         <button type="button" data-act="nudge" title="Manda un trillo">〰️ Trillo</button>
         <span class="spacer"></span>
+        <button type="button" data-act="search" title="Cerca in questa conversazione">🔍</button>
         <button type="button" data-act="info" title="Info e sicurezza">🛡️</button>
       </div>
       <div class="call-area" hidden>

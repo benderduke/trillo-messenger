@@ -1,6 +1,10 @@
-// Service worker: rende l'app installabile e apribile anche con rete instabile.
-const CACHE = 'trillo-v2';
-const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/crypto.js', '/db.js', '/peer.js', '/sounds.js', '/icon.svg', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/meet.html', '/meet.js', '/meet.css'];
+// Service worker di Trillo: rende l'app installabile, la apre anche con rete instabile
+// e mostra le notifiche push (messaggi, trilli, chiamate) quando l'app non e' in primo piano.
+const CACHE = 'trillo-v5';
+const BASE = new URL('./', self.registration.scope).pathname; // "/" oppure "/trillo/"
+const SHELL = ['', 'index.html', 'styles.css', 'app.js', 'crypto.js', 'vendor/noble-pq.js', 'db.js', 'peer.js', 'sounds.js', 'wakelock.js', 'whiteboard.js',
+  'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'icon-180.png', 'badge-72.png',
+  'manifest.webmanifest', 'meet.html', 'meet.js', 'meet.css', 'legal.html'].map((p) => BASE + p);
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -10,19 +14,82 @@ self.addEventListener('activate', (e) => {
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
   );
 });
-// Rete prima, cache come riserva. Le API non vengono mai messe in cache.
+
+// Rete prima, cache come riserva. API e WebSocket non passano mai dalla cache.
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname === '/ws') return;
+  if (e.request.method !== 'GET' || url.origin !== location.origin || !url.pathname.startsWith(BASE)) return;
+  if (url.pathname.startsWith(BASE + 'api/') || url.pathname === BASE + 'ws') return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {
-        if (res.ok) {
+        if (res.ok && res.type === 'basic') {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(e.request, copy));
         }
         return res;
       })
-      .catch(() => caches.match(e.request).then((r) => r || caches.match('/index.html')))
+      .catch(async () => {
+        const hit = await caches.match(e.request, { ignoreSearch: true });
+        if (hit) return hit;
+        if (e.request.mode === 'navigate') return caches.match(BASE + (url.pathname.endsWith('meet.html') ? 'meet.html' : 'index.html'));
+        return Response.error();
+      })
+  );
+});
+
+// ------------------------------------------------------------------ notifiche push
+const TEXT = {
+  msg: 'ti ha scritto un messaggio',
+  voice: '🎤 ti ha mandato un messaggio vocale',
+  nudge: '📳 ti ha mandato un trillo!',
+  meet: '👥 ti invita a una riunione',
+  call: '📞 ti sta chiamando: apri Trillo per rispondere',
+  video: '📹 videochiamata in arrivo: apri Trillo per rispondere',
+};
+
+self.addEventListener('push', (e) => {
+  let d = {};
+  try {
+    d = e.data ? e.data.json() : {};
+  } catch {}
+  const kind = TEXT[d.kind] ? d.kind : 'msg';
+  const ringing = kind === 'call' || kind === 'video';
+  const title = d.name || d.from || 'Trillo';
+  e.waitUntil(
+    (async () => {
+      // se una finestra di Trillo e' gia' davanti agli occhi, ci pensa l'app
+      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (wins.some((w) => w.visibilityState === 'visible' && w.focused)) return;
+      if (self.navigator.setAppBadge) self.navigator.setAppBadge().catch(() => {});
+      await self.registration.showNotification(title, {
+        body: TEXT[kind],
+        icon: BASE + 'icon-192.png',
+        badge: BASE + 'badge-72.png',
+        tag: (ringing ? 'trillo-call-' : 'trillo-') + (d.from || ''),
+        renotify: true,
+        requireInteraction: ringing,
+        vibrate: ringing ? [600, 300, 600, 300, 600, 300, 600] : kind === 'nudge' ? [100, 50, 100, 50, 200] : [120],
+        timestamp: d.ts || Date.now(),
+        data: { from: d.from || '', kind },
+      });
+    })()
+  );
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const from = (e.notification.data && e.notification.data.from) || '';
+  e.waitUntil(
+    (async () => {
+      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const app = wins.find((w) => new URL(w.url).pathname.replace(/index\.html$/, '') === BASE);
+      if (app) {
+        await app.focus().catch(() => {});
+        app.postMessage({ t: 'open-chat', user: from });
+        return;
+      }
+      await self.clients.openWindow(BASE + (from ? '#chat=' + encodeURIComponent(from) : ''));
+    })()
   );
 });
