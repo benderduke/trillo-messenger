@@ -2,8 +2,8 @@
 
 | Documento | Contenuto |
 |---|---|
-| [Analisi funzionale](analisi-funzionale.md) | Visione, attori, glossario, casi d'uso, requisiti funzionali e non funzionali, stati di messaggi, file e chiamate, limiti. |
-| [Analisi tecnica](analisi-tecnica.md) | Architettura, server (API, protocolli WebSocket, modello dati), client, crittografia, sequenze (registrazione, amicizia via link, consegna, WebRTC, chiamate, file, riunioni, push), deploy su Raspberry con nginx, test, modello di minaccia. |
+| [Analisi funzionale](analisi-funzionale.md) | Visione, attori, glossario, casi d'uso, 61 requisiti funzionali (account e più dispositivi, amicizie, chat, file, gruppi, ricerca, chiamate, riunioni, app e notifiche), requisiti non funzionali, limiti. |
+| [Analisi tecnica](analisi-tecnica.md) | Architettura, server Rust e Node (API, protocolli WebSocket, modello dati, push), client (collegamenti per dispositivo, background), crittografia ibrida P-256 + ML-KEM-768, gruppi, sequenze (registrazione, amicizia via link, scambio post-quantistico, gruppi, consegna, chiamate, file, riunioni, push), deploy e aggiornamento sul Raspberry, test, modello di minaccia. |
 
 ## Diagrammi
 
@@ -18,4 +18,4 @@ I diagrammi non di sequenza usano `!pragma layout smetana`, così si disegnano a
 
 ## Stato
 
-Documenta la versione 0.2.0 su `main` (commit `8d86588`). Le parti segnate 🟡 (note legali, notifiche push, configurazione del Raspberry) non sono ancora su `main` e vanno riallineate quando ci arriveranno.
+Documenta `main` al 22 dicembre 2026, con le PR 1-8 unite.
