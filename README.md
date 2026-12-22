@@ -62,6 +62,26 @@ Limiti che nessuna web app può superare:
 - **Android**: Chrome tiene viva la pagina in background per qualche minuto, poi la congela; le push arrivano comunque, anche a browser chiuso. Una chiamata già in corso può proseguire con l'app in background, ma non c'è una suoneria a schermo intero come per le app native: arriva una notifica con vibrazione.
 - In generale la consegna delle push dipende dal servizio del browser (Google, Apple, Mozilla) e dal risparmio energetico del telefono: di solito sono pochi secondi.
 
+## Server in Rust
+
+`server-rs/` contiene lo stesso server riscritto in Rust: un solo eseguibile statico di circa 5 MB, con il client dentro, senza Node né `npm install`. Protocollo, API, variabili d'ambiente e formato di `data/server.json` sono quelli di `server.js`, quindi si passa dall'uno all'altro senza conversioni e senza che gli utenti debbano rifare l'accesso. Supporta già lo scambio post-quantistico e i gruppi.
+
+```bash
+npm run start:rust        # compila e avvia (serve Rust, https://rustup.rs)
+npm run test:rust         # test unitari
+npm run test:protocol     # stesse risposte del server Node, passo per passo
+npm run test:migration    # Node -> Rust -> Node sullo stesso file dati
+scripts/build-rust.sh     # eseguibili per Raspberry (64 e 32 bit) e PC in dist/
+```
+
+I due test su protocollo e migrazione usano `server-rs/target/release/trillo-server` (o `RUST_SERVER`). `SERVER_CMD=server-rs/target/release/trillo-server npm run test:pwa` prova il client vero.
+
+**Sul Raspberry**: copia lì la cartella `dist/` e lancia `bash installa-rust.sh`. Fa una copia dei dati, sostituisce l'avvio di `trillo.service` e controlla che risponda; se non parte torna da solo a Node. `bash installa-rust.sh --torna-a-node` torna indietro quando vuoi.
+
+Variabili in più: `PUBLIC_DIR` (legge il client da una cartella invece che dall'eseguibile), `HOST` (indirizzo su cui ascoltare), `TRUST_PROXY` (IP dei proxy fidati oltre a quelli locali, separati da virgole).
+
+Differenze volute rispetto a Node: se il file dati è rovinato il server non parte, invece di ricominciare da vuoto e sovrascriverlo; allo spegnimento salva le ultime modifiche; dopo una modifica al client in `public/` va ricompilato (o si usa `PUBLIC_DIR`).
+
 ## Architettura
 
 ```

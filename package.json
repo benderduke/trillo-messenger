@@ -14,7 +14,11 @@
     "build:vendor": "node scripts/build-vendor.js",
     "test:pq": "node tests/pq.test.mjs",
     "test:pq-e2e": "node tests/pq-e2e.js",
-    "test:group": "node tests/group-e2e.js"
+    "test:group": "node tests/group-e2e.js",
+    "start:rust": "cargo run --release --manifest-path server-rs/Cargo.toml",
+    "test:rust": "cargo test --manifest-path server-rs/Cargo.toml",
+    "test:protocol": "node tests/protocol.js",
+    "test:migration": "node tests/migration.js"
   },
   "license": "UNLICENSED",
   "dependencies": {

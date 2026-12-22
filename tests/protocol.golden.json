@@ -1,0 +1,4132 @@
+[
+ {
+  "passo": "GET /",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "text/html; charset=utf-8",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /index.html",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "text/html; charset=utf-8",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /app.js",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "text/javascript; charset=utf-8",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /sw.js",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "text/javascript; charset=utf-8",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /manifest.webmanifest",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "application/manifest+json",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /icon-192.png",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "image/png",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /icon.svg",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "image/svg+xml",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /styles.css",
+  "http": {
+   "h": {
+    "cache-control": "no-cache",
+    "content-security-policy": "<218 caratteri>",
+    "content-type": "text/css; charset=utf-8",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 200,
+   "uguale": true
+  }
+ },
+ {
+  "passo": "GET /non-esiste",
+  "http": {
+   "h": {
+    "cache-control": null,
+    "content-security-policy": "<218 caratteri>",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 404,
+   "uguale": false
+  }
+ },
+ {
+  "passo": "GET /%2e%2e/package.json",
+  "http": {
+   "h": {
+    "cache-control": null,
+    "content-security-policy": "<218 caratteri>",
+    "permissions-policy": "camera=(self), microphone=(self)",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff"
+   },
+   "status": 404,
+   "uguale": false
+  }
+ },
+ {
+  "passo": "fuori dalla cartella",
+  "http": {
+   "trovato": false
+  }
+ },
+ {
+  "passo": "GET /api/config",
+  "http": {
+   "body": {
+    "iceServers": [
+     {
+      "urls": "stun:prova"
+     }
+    ]
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "GET /api/niente",
+  "http": {
+   "body": {
+    "error": "Metodo non consentito"
+   },
+   "status": 405
+  }
+ },
+ {
+  "passo": "push-key",
+  "http": {
+   "byte": 65
+  }
+ },
+ {
+  "passo": "registra anna",
+  "http": {
+   "body": {
+    "token": "<token 43>",
+    "user": {
+     "displayName": "Anna",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "pqPublicKey": null,
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-anna",
+      "y": "y-anna"
+     },
+     "username": "anna"
+    }
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "registra bob",
+  "http": {
+   "body": {
+    "token": "<token 43>",
+    "user": {
+     "displayName": "Bob",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "pqPublicKey": "<1579 caratteri>",
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-bob",
+      "y": "y-bob"
+     },
+     "username": "bob"
+    }
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "registra carla",
+  "http": {
+   "body": {
+    "token": "<token 43>",
+    "user": {
+     "displayName": "Carla",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "pqPublicKey": null,
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-carla",
+      "y": "y-carla"
+     },
+     "username": "carla"
+    }
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "registra dino",
+  "http": {
+   "body": {
+    "token": "<token 43>",
+    "user": {
+     "displayName": "Dino",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "pqPublicKey": null,
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-dino",
+      "y": "y-dino"
+     },
+     "username": "dino"
+    }
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "nome maiuscolo gia' preso",
+  "http": {
+   "body": {
+    "error": "Nome utente già in uso"
+   },
+   "status": 409
+  }
+ },
+ {
+  "passo": "nome non valido",
+  "http": {
+   "body": {
+    "error": "Nome utente: 3-32 caratteri tra a-z, 0-9, punto, trattino, underscore"
+   },
+   "status": 400
+  }
+ },
+ {
+  "passo": "chiave privata nel jwk",
+  "http": {
+   "body": {
+    "error": "Dati mancanti"
+   },
+   "status": 400
+  }
+ },
+ {
+  "passo": "nome lungo",
+  "http": {
+   "body": {
+    "error": "Dati mancanti"
+   },
+   "status": 400
+  }
+ },
+ {
+  "passo": "pq non valida",
+  "http": {
+   "body": {
+    "error": "Chiave post-quantistica non valida"
+   },
+   "status": 400
+  }
+ },
+ {
+  "passo": "senza chiave cifrata",
+  "http": {
+   "body": {
+    "error": "Chiave cifrata mancante"
+   },
+   "status": 400
+  }
+ },
+ {
+  "passo": "json rotto",
+  "http": {
+   "body": {
+    "error": "Richiesta non valida"
+   },
+   "status": 400
+  }
+ },
+ {
+  "passo": "percorso ignoto",
+  "http": {
+   "body": {
+    "error": "Non trovato"
+   },
+   "status": 404
+  }
+ },
+ {
+  "passo": "login",
+  "http": {
+   "body": {
+    "token": "<token 43>",
+    "user": {
+     "displayName": "Anna",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "pqPublicKey": null,
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-anna",
+      "y": "y-anna"
+     },
+     "username": "anna"
+    }
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "login errato",
+  "http": {
+   "body": {
+    "error": "Nome utente o password errati"
+   },
+   "status": 401
+  }
+ },
+ {
+  "passo": "login ignoto",
+  "http": {
+   "body": {
+    "error": "Nome utente o password errati"
+   },
+   "status": 401
+  }
+ },
+ {
+  "passo": "prelogin",
+  "http": {
+   "anna": "sale-anna",
+   "diverso": true,
+   "finto": 22,
+   "stabile": true
+  }
+ },
+ {
+  "passo": "anna si collega",
+  "ricevuto": {
+   "anna1": [
+    {
+     "friends": [],
+     "groups": [],
+     "me": {
+      "displayName": "Anna",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "t": "state"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "token errato",
+  "ricevuto": {
+   "intruso": [
+    {
+     "t": "auth-failed"
+    },
+    {
+     "closed": 4001
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bob si collega",
+  "ricevuto": {
+   "bob": [
+    {
+     "friends": [],
+     "groups": [],
+     "me": {
+      "displayName": "Bob",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "state"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "anna invita",
+  "ricevuto": {
+   "anna1": [
+    {
+     "expires": "<expires>",
+     "reqId": 7,
+     "t": "invite-created",
+     "token": "<token 24>"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bob guarda l'invito",
+  "ricevuto": {
+   "bob": [
+    {
+     "from": {
+      "bg": false,
+      "displayName": "Anna",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "reqId": "r1",
+     "t": "invite-info"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "invito a se stessi",
+  "ricevuto": {
+   "anna1": [
+    {
+     "error": "Non puoi accettare un tuo invito",
+     "reqId": 2,
+     "t": "invite-accepted"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bob accetta",
+  "ricevuto": {
+   "anna1": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Bob",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "friend-added"
+    }
+   ],
+   "bob": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "reqId": 3,
+     "t": "invite-accepted"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "invito gia' usato",
+  "ricevuto": {
+   "bob": [
+    {
+     "error": "Invito non valido o scaduto",
+     "reqId": 4,
+     "t": "invite-accepted"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla si collega",
+  "ricevuto": {
+   "carla": [
+    {
+     "friends": [],
+     "groups": [],
+     "me": {
+      "displayName": "Carla",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-carla",
+       "y": "y-carla"
+      },
+      "status": "online",
+      "username": "carla"
+     },
+     "t": "state"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "anna invita",
+  "ricevuto": {
+   "anna1": [
+    {
+     "expires": "<expires>",
+     "reqId": 7,
+     "t": "invite-created",
+     "token": "<token 24>"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla guarda l'invito",
+  "ricevuto": {
+   "carla": [
+    {
+     "from": {
+      "bg": false,
+      "displayName": "Anna",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "reqId": "r1",
+     "t": "invite-info"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "invito a se stessi",
+  "ricevuto": {
+   "anna1": [
+    {
+     "error": "Non puoi accettare un tuo invito",
+     "reqId": 2,
+     "t": "invite-accepted"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla accetta",
+  "ricevuto": {
+   "anna1": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Carla",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-carla",
+       "y": "y-carla"
+      },
+      "status": "online",
+      "username": "carla"
+     },
+     "t": "friend-added"
+    }
+   ],
+   "carla": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "reqId": 3,
+     "t": "invite-accepted"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "invito gia' usato",
+  "ricevuto": {
+   "carla": [
+    {
+     "error": "Invito non valido o scaduto",
+     "reqId": 4,
+     "t": "invite-accepted"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "seconda finestra di anna",
+  "ricevuto": {
+   "anna2": [
+    {
+     "friends": [
+      {
+       "bg": false,
+       "displayName": "Bob",
+       "online": true,
+       "pqCt": null,
+       "pqCtOut": false,
+       "pqPublicKey": "<1579 caratteri>",
+       "psm": "",
+       "publicKey": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "x-bob",
+        "y": "y-bob"
+       },
+       "status": "online",
+       "username": "bob"
+      },
+      {
+       "bg": false,
+       "displayName": "Carla",
+       "online": true,
+       "pqCt": null,
+       "pqCtOut": false,
+       "pqPublicKey": null,
+       "psm": "",
+       "publicKey": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "x-carla",
+        "y": "y-carla"
+       },
+       "status": "online",
+       "username": "carla"
+      }
+     ],
+     "groups": [],
+     "me": {
+      "displayName": "Anna",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "t": "state"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "stato e nome",
+  "ricevuto": {
+   "bob": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "busy",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "carla": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "busy",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "anna2": [
+    {
+     "me": {
+      "displayName": "Anna B",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "busy",
+      "username": "anna"
+     },
+     "t": "self"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "stato non valido",
+  "ricevuto": {
+   "bob": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "busy",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "carla": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "busy",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "anna2": [
+    {
+     "me": {
+      "displayName": "Anna B",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "busy",
+      "username": "anna"
+     },
+     "t": "self"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "invisibile",
+  "ricevuto": {
+   "bob": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": false,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "offline",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "carla": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": false,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "offline",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "anna2": [
+    {
+     "me": {
+      "displayName": "Anna B",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "invisible",
+      "username": "anna"
+     },
+     "t": "self"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "di nuovo online",
+  "ricevuto": {
+   "anna1": [
+    {
+     "me": {
+      "displayName": "Anna B",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "t": "self"
+    }
+   ],
+   "bob": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "carla": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "messaggi malformati",
+  "ricevuto": {}
+ },
+ {
+  "passo": "ping",
+  "ricevuto": {
+   "anna1": [
+    {
+     "t": "pong"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "segnali in ordine a tutte le finestre",
+  "ricevuto": {
+   "anna1": [
+    {
+     "data": "s1",
+     "from": "bob",
+     "t": "signal"
+    },
+    {
+     "data": "s2",
+     "from": "bob",
+     "t": "signal"
+    },
+    {
+     "data": "s3",
+     "from": "bob",
+     "t": "signal"
+    }
+   ],
+   "anna2": [
+    {
+     "data": "s1",
+     "from": "bob",
+     "t": "signal"
+    },
+    {
+     "data": "s2",
+     "from": "bob",
+     "t": "signal"
+    },
+    {
+     "data": "s3",
+     "from": "bob",
+     "t": "signal"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "segnale a un estraneo",
+  "ricevuto": {}
+ },
+ {
+  "passo": "segnale troppo grande",
+  "ricevuto": {}
+ },
+ {
+  "passo": "pq-ct",
+  "ricevuto": {
+   "bob": [
+    {
+     "data": "ct",
+     "from": "anna",
+     "t": "pq-ct"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "pq-ct una volta sola",
+  "ricevuto": {}
+ },
+ {
+  "passo": "pq-upgrade",
+  "http": {
+   "body": {
+    "ok": true
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "avviso di pq-upgrade",
+  "ricevuto": {
+   "bob": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": "ct",
+      "pqCtOut": false,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ],
+   "carla": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": false,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "online",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "pq-upgrade ripetuto",
+  "http": {
+   "body": {
+    "error": "Chiave post-quantistica già presente"
+   },
+   "status": 409
+  }
+ },
+ {
+  "passo": "pq-upgrade senza sessione",
+  "http": {
+   "body": {
+    "error": "Sessione non valida"
+   },
+   "status": 401
+  }
+ },
+ {
+  "passo": "pq-upgrade errato",
+  "http": {
+   "body": {
+    "error": "Dati non validi"
+   },
+   "status": 400
+  }
+ },
+ {
+  "passo": "messaggio",
+  "ricevuto": {
+   "anna1": [
+    {
+     "items": [
+      {
+       "data": "2.iv.ct",
+       "from": "bob",
+       "id": "m1",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ],
+   "bob": [
+    {
+     "id": "m1",
+     "t": "relay-stored"
+    }
+   ],
+   "anna2": [
+    {
+     "items": [
+      {
+       "data": "2.iv.ct",
+       "from": "bob",
+       "id": "m1",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "conferma",
+  "ricevuto": {}
+ },
+ {
+  "passo": "bob si scollega",
+  "ricevuto": {
+   "anna1": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Bob",
+      "online": false,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "offline",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ],
+   "bob": [
+    {
+     "closed": 1005
+    }
+   ],
+   "anna2": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Bob",
+      "online": false,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "offline",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "messaggi per bob offline",
+  "ricevuto": {
+   "anna1": [
+    {
+     "id": "m2",
+     "t": "relay-stored"
+    },
+    {
+     "id": "m3",
+     "t": "relay-stored"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bob torna",
+  "ricevuto": {
+   "anna1": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Bob",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ],
+   "bob": [
+    {
+     "friends": [
+      {
+       "bg": false,
+       "displayName": "Anna B",
+       "online": true,
+       "pqCt": "ct",
+       "pqCtOut": false,
+       "pqPublicKey": "<1579 caratteri>",
+       "psm": "",
+       "publicKey": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "x-anna",
+        "y": "y-anna"
+       },
+       "status": "online",
+       "username": "anna"
+      }
+     ],
+     "groups": [],
+     "me": {
+      "displayName": "Bob",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "state"
+    },
+    {
+     "items": [
+      {
+       "data": "m2",
+       "from": "anna",
+       "id": "m2",
+       "ts": "<ts>"
+      },
+      {
+       "data": "m3",
+       "from": "anna",
+       "id": "m3",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ],
+   "anna2": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Bob",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bob conferma",
+  "ricevuto": {}
+ },
+ {
+  "passo": "messaggio da 3 MB",
+  "ricevuto": {
+   "anna1": [
+    {
+     "items": [
+      {
+       "data": "<3000000 caratteri>",
+       "from": "bob",
+       "id": "big",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ],
+   "bob": [
+    {
+     "id": "big",
+     "t": "relay-stored"
+    }
+   ],
+   "anna2": [
+    {
+     "items": [
+      {
+       "data": "<3000000 caratteri>",
+       "from": "bob",
+       "id": "big",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "conferma",
+  "ricevuto": {}
+ },
+ {
+  "passo": "iscrizioni",
+  "ricevuto": {}
+ },
+ {
+  "passo": "bob guarda l'app: niente push",
+  "ricevuto": {}
+ },
+ {
+  "passo": "bob in background",
+  "ricevuto": {
+   "anna1": [
+    {
+     "friend": {
+      "bg": true,
+      "displayName": "Bob",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ],
+   "anna2": [
+    {
+     "friend": {
+      "bg": true,
+      "displayName": "Bob",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "push di un messaggio",
+  "ricevuto": {},
+  "push": [
+   {
+    "dati": {
+     "from": "anna",
+     "kind": "msg",
+     "name": "Anna B",
+     "ts": "<ts>"
+    },
+    "encoding": "aes128gcm",
+    "path": "/bob",
+    "topic": "m-55579b557896d0ce1764",
+    "ttl": "86400",
+    "urgency": "normal",
+    "vapid": {
+     "aud": "https://localhost:8291",
+     "chiave": true,
+     "firma": true,
+     "scadenza": true,
+     "sub": "https://github.com/benderduke/trillo-messenger"
+    }
+   },
+   {
+    "dati": {
+     "from": "anna",
+     "kind": "msg",
+     "name": "Anna B",
+     "ts": "<ts>"
+    },
+    "encoding": "aes128gcm",
+    "path": "/scaduta",
+    "topic": "m-55579b557896d0ce1764",
+    "ttl": "86400",
+    "urgency": "normal",
+    "vapid": {
+     "aud": "https://localhost:8291",
+     "chiave": true,
+     "firma": true,
+     "scadenza": true,
+     "sub": "https://github.com/benderduke/trillo-messenger"
+    }
+   }
+  ]
+ },
+ {
+  "passo": "push ravvicinata e tipo ignoto",
+  "ricevuto": {}
+ },
+ {
+  "passo": "trillo via server",
+  "ricevuto": {
+   "anna1": [
+    {
+     "id": "n1",
+     "t": "relay-stored"
+    }
+   ],
+   "bob": [
+    {
+     "items": [
+      {
+       "data": "x",
+       "from": "anna",
+       "id": "n1",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ]
+  },
+  "push": [
+   {
+    "dati": {
+     "from": "anna",
+     "kind": "nudge",
+     "name": "Anna B",
+     "ts": "<ts>"
+    },
+    "encoding": "aes128gcm",
+    "path": "/bob",
+    "ttl": "60",
+    "urgency": "high",
+    "vapid": {
+     "aud": "https://localhost:8291",
+     "chiave": true,
+     "firma": true,
+     "scadenza": true,
+     "sub": "https://github.com/benderduke/trillo-messenger"
+    }
+   }
+  ]
+ },
+ {
+  "passo": "squillo",
+  "ricevuto": {
+   "anna1": [
+    {
+     "pushed": true,
+     "reqId": 9,
+     "t": "ring-result"
+    }
+   ]
+  },
+  "push": [
+   {
+    "dati": {
+     "from": "anna",
+     "kind": "video",
+     "name": "Anna B",
+     "ts": "<ts>"
+    },
+    "encoding": "aes128gcm",
+    "path": "/bob",
+    "ttl": "60",
+    "urgency": "high",
+    "vapid": {
+     "aud": "https://localhost:8291",
+     "chiave": true,
+     "firma": true,
+     "scadenza": true,
+     "sub": "https://github.com/benderduke/trillo-messenger"
+    }
+   }
+  ]
+ },
+ {
+  "passo": "squillo a chi non ha iscrizioni",
+  "ricevuto": {
+   "anna1": [
+    {
+     "pushed": false,
+     "reqId": 10,
+     "t": "ring-result"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "disiscrizione",
+  "ricevuto": {}
+ },
+ {
+  "passo": "squillo dopo la disiscrizione",
+  "ricevuto": {
+   "anna1": [
+    {
+     "pushed": false,
+     "reqId": 11,
+     "t": "ring-result"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bob torna davanti",
+  "ricevuto": {
+   "anna1": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Bob",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ],
+   "anna2": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Bob",
+      "online": true,
+      "pqCt": null,
+      "pqCtOut": true,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-bob",
+       "y": "y-bob"
+      },
+      "status": "online",
+      "username": "bob"
+     },
+     "t": "presence"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "gruppo con un estraneo",
+  "ricevuto": {
+   "bob": [
+    {
+     "error": "carla non è tra i tuoi amici",
+     "gid": "gruppo-di-prova-1",
+     "reqId": 1,
+     "t": "group-done"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "gruppo senza una busta",
+  "ricevuto": {
+   "anna1": [
+    {
+     "error": "Manca la chiave per carla",
+     "gid": "gruppo-di-prova-1",
+     "reqId": 1,
+     "t": "group-done"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "gruppo da soli",
+  "ricevuto": {
+   "anna1": [
+    {
+     "error": "Un gruppo ha da 2 a 50 persone",
+     "gid": "gruppo-di-prova-1",
+     "reqId": 1,
+     "t": "group-done"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "gruppo con id non valido",
+  "ricevuto": {
+   "anna1": [
+    {
+     "error": "Richiesta non valida",
+     "gid": "x",
+     "reqId": 1,
+     "t": "group-done"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "crea gruppo",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1"
+      },
+      "epoch": 1,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 1,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-bob-1"
+      },
+      "epoch": 1,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-carla-1"
+      },
+      "epoch": 1,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1"
+      },
+      "epoch": 1,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "gruppo gia' esistente",
+  "ricevuto": {
+   "anna1": [
+    {
+     "error": "Gruppo già esistente",
+     "gid": "gruppo-di-prova-1",
+     "reqId": 1,
+     "t": "group-done"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "modifica da chi non e' proprietario",
+  "ricevuto": {
+   "bob": [
+    {
+     "error": "Solo chi ha creato il gruppo può modificarlo",
+     "gid": "gruppo-di-prova-1",
+     "reqId": 2,
+     "t": "group-done"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "epoca sbagliata",
+  "ricevuto": {
+   "anna1": [
+    {
+     "error": "Il gruppo è cambiato nel frattempo, riprova",
+     "gid": "gruppo-di-prova-1",
+     "reqId": 5,
+     "t": "group-done"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "messaggio di gruppo",
+  "ricevuto": {
+   "anna1": [
+    {
+     "items": [
+      {
+       "data": "g1.iv.ct",
+       "from": "bob",
+       "gid": "gruppo-di-prova-1",
+       "id": "g1",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ],
+   "bob": [
+    {
+     "full": 0,
+     "id": "g1",
+     "t": "group-stored"
+    }
+   ],
+   "carla": [
+    {
+     "items": [
+      {
+       "data": "g1.iv.ct",
+       "from": "bob",
+       "gid": "gruppo-di-prova-1",
+       "id": "g1",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ],
+   "anna2": [
+    {
+     "items": [
+      {
+       "data": "g1.iv.ct",
+       "from": "bob",
+       "gid": "gruppo-di-prova-1",
+       "id": "g1",
+       "ts": "<ts>"
+      }
+     ],
+     "t": "relay-batch"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "conferme",
+  "ricevuto": {}
+ },
+ {
+  "passo": "epoca 2",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2"
+      },
+      "epoch": 2,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 2,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-bob-1",
+       "2": "busta-bob-2"
+      },
+      "epoch": 2,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-carla-1",
+       "2": "busta-carla-2"
+      },
+      "epoch": 2,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2"
+      },
+      "epoch": 2,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "epoca 3",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2",
+       "3": "busta-anna-3"
+      },
+      "epoch": 3,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 3,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-bob-1",
+       "2": "busta-bob-2",
+       "3": "busta-bob-3"
+      },
+      "epoch": 3,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-carla-1",
+       "2": "busta-carla-2",
+       "3": "busta-carla-3"
+      },
+      "epoch": 3,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2",
+       "3": "busta-anna-3"
+      },
+      "epoch": 3,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "epoca 4",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4"
+      },
+      "epoch": 4,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 4,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-bob-1",
+       "2": "busta-bob-2",
+       "3": "busta-bob-3",
+       "4": "busta-bob-4"
+      },
+      "epoch": 4,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-carla-1",
+       "2": "busta-carla-2",
+       "3": "busta-carla-3",
+       "4": "busta-carla-4"
+      },
+      "epoch": 4,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4"
+      },
+      "epoch": 4,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "epoca 5",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5"
+      },
+      "epoch": 5,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 5,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-bob-1",
+       "2": "busta-bob-2",
+       "3": "busta-bob-3",
+       "4": "busta-bob-4",
+       "5": "busta-bob-5"
+      },
+      "epoch": 5,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-carla-1",
+       "2": "busta-carla-2",
+       "3": "busta-carla-3",
+       "4": "busta-carla-4",
+       "5": "busta-carla-5"
+      },
+      "epoch": 5,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1",
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5"
+      },
+      "epoch": 5,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "epoca 6",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6"
+      },
+      "epoch": 6,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 6,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "2": "busta-bob-2",
+       "3": "busta-bob-3",
+       "4": "busta-bob-4",
+       "5": "busta-bob-5",
+       "6": "busta-bob-6"
+      },
+      "epoch": 6,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "2": "busta-carla-2",
+       "3": "busta-carla-3",
+       "4": "busta-carla-4",
+       "5": "busta-carla-5",
+       "6": "busta-carla-6"
+      },
+      "epoch": 6,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6"
+      },
+      "epoch": 6,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla ritrova le ultime epoche",
+  "ricevuto": {
+   "carla2": [
+    {
+     "friends": [
+      {
+       "bg": false,
+       "displayName": "Anna B",
+       "online": true,
+       "pqCt": null,
+       "pqCtOut": false,
+       "pqPublicKey": "<1579 caratteri>",
+       "psm": "",
+       "publicKey": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "x-anna",
+        "y": "y-anna"
+       },
+       "status": "online",
+       "username": "anna"
+      }
+     ],
+     "groups": [
+      {
+       "env": {
+        "2": "busta-carla-2",
+        "3": "busta-carla-3",
+        "4": "busta-carla-4",
+        "5": "busta-carla-5",
+        "6": "busta-carla-6"
+       },
+       "epoch": 6,
+       "gid": "gruppo-di-prova-1",
+       "members": [
+        {
+         "displayName": "Anna B",
+         "username": "anna"
+        },
+        {
+         "displayName": "Bob",
+         "username": "bob"
+        },
+        {
+         "displayName": "Carla",
+         "username": "carla"
+        }
+       ],
+       "owner": "anna",
+       "rekey": false
+      }
+     ],
+     "me": {
+      "displayName": "Carla",
+      "encPrivateKey": {
+       "data": "c",
+       "iv": "b",
+       "salt": "a"
+      },
+      "pqPublicKey": null,
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-carla",
+       "y": "y-carla"
+      },
+      "status": "online",
+      "username": "carla"
+     },
+     "t": "state"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla esce",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6"
+      },
+      "epoch": 6,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": true
+     },
+     "t": "group"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "2": "busta-bob-2",
+       "3": "busta-bob-3",
+       "4": "busta-bob-4",
+       "5": "busta-bob-5",
+       "6": "busta-bob-6"
+      },
+      "epoch": 6,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": true
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "2": "busta-anna-2",
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6"
+      },
+      "epoch": 6,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": true
+     },
+     "t": "group"
+    }
+   ],
+   "carla2": [
+    {
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla non puo' piu' scrivere",
+  "ricevuto": {}
+ },
+ {
+  "passo": "chiave nuova senza carla",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6",
+       "7": "busta-anna-7"
+      },
+      "epoch": 7,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 7,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "3": "busta-bob-3",
+       "4": "busta-bob-4",
+       "5": "busta-bob-5",
+       "6": "busta-bob-6",
+       "7": "busta-bob-7"
+      },
+      "epoch": 7,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "3": "busta-anna-3",
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6",
+       "7": "busta-anna-7"
+      },
+      "epoch": 7,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla rientra",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8"
+      },
+      "epoch": 8,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 8,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "4": "busta-bob-4",
+       "5": "busta-bob-5",
+       "6": "busta-bob-6",
+       "7": "busta-bob-7",
+       "8": "busta-bob-8"
+      },
+      "epoch": 8,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "8": "busta-carla-8"
+      },
+      "epoch": 8,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "4": "busta-anna-4",
+       "5": "busta-anna-5",
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8"
+      },
+      "epoch": 8,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla2": [
+    {
+     "group": {
+      "env": {
+       "8": "busta-carla-8"
+      },
+      "epoch": 8,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla tolta",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "5": "busta-anna-5",
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8",
+       "9": "busta-anna-9"
+      },
+      "epoch": 9,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 9,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "5": "busta-bob-5",
+       "6": "busta-bob-6",
+       "7": "busta-bob-7",
+       "8": "busta-bob-8",
+       "9": "busta-bob-9"
+      },
+      "epoch": 9,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "5": "busta-anna-5",
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8",
+       "9": "busta-anna-9"
+      },
+      "epoch": 9,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla2": [
+    {
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "carla rientra",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8",
+       "9": "busta-anna-9",
+       "10": "busta-anna-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 10,
+     "t": "group-done"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "6": "busta-bob-6",
+       "7": "busta-bob-7",
+       "8": "busta-bob-8",
+       "9": "busta-bob-9",
+       "10": "busta-bob-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "group": {
+      "env": {
+       "8": "busta-carla-8",
+       "10": "busta-carla-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8",
+       "9": "busta-anna-9",
+       "10": "busta-anna-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ],
+   "carla2": [
+    {
+     "group": {
+      "env": {
+       "8": "busta-carla-8",
+       "10": "busta-carla-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       },
+       {
+        "displayName": "Carla",
+        "username": "carla"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "fine amicizia",
+  "ricevuto": {
+   "anna1": [
+    {
+     "t": "friend-removed",
+     "username": "carla"
+    },
+    {
+     "group": {
+      "env": {
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8",
+       "9": "busta-anna-9",
+       "10": "busta-anna-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": true
+     },
+     "t": "group"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "6": "busta-bob-6",
+       "7": "busta-bob-7",
+       "8": "busta-bob-8",
+       "9": "busta-bob-9",
+       "10": "busta-bob-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": true
+     },
+     "t": "group"
+    }
+   ],
+   "carla": [
+    {
+     "t": "friend-removed",
+     "username": "anna"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ],
+   "anna2": [
+    {
+     "t": "friend-removed",
+     "username": "carla"
+    },
+    {
+     "group": {
+      "env": {
+       "6": "busta-anna-6",
+       "7": "busta-anna-7",
+       "8": "busta-anna-8",
+       "9": "busta-anna-9",
+       "10": "busta-anna-10"
+      },
+      "epoch": 10,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": true
+     },
+     "t": "group"
+    }
+   ],
+   "carla2": [
+    {
+     "t": "friend-removed",
+     "username": "anna"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bob lascia: gruppo chiuso",
+  "ricevuto": {
+   "anna1": [
+    {
+     "closed": true,
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ],
+   "bob": [
+    {
+     "closed": true,
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ],
+   "anna2": [
+    {
+     "closed": true,
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "ricrea e chiudi",
+  "ricevuto": {
+   "anna1": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1"
+      },
+      "epoch": 1,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "gid": "gruppo-di-prova-1",
+     "reqId": 1,
+     "t": "group-done"
+    },
+    {
+     "closed": true,
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ],
+   "bob": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-bob-1"
+      },
+      "epoch": 1,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "closed": true,
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ],
+   "anna2": [
+    {
+     "group": {
+      "env": {
+       "1": "busta-anna-1"
+      },
+      "epoch": 1,
+      "gid": "gruppo-di-prova-1",
+      "members": [
+       {
+        "displayName": "Anna B",
+        "username": "anna"
+       },
+       {
+        "displayName": "Bob",
+        "username": "bob"
+       }
+      ],
+      "owner": "anna",
+      "rekey": false
+     },
+     "t": "group"
+    },
+    {
+     "closed": true,
+     "gid": "gruppo-di-prova-1",
+     "t": "group-removed"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "sala vuota",
+  "ricevuto": {
+   "ospite": [
+    {
+     "t": "meet-hello",
+     "user": null
+    },
+    {
+     "error": "La riunione non è attiva: l'host deve avere la pagina aperta",
+     "t": "meet-error"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "un ospite non puo' ospitare",
+  "ricevuto": {
+   "ospite": [
+    {
+     "error": "Per ospitare una riunione devi accedere",
+     "t": "meet-error"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "anna ospita",
+  "ricevuto": {
+   "host": [
+    {
+     "t": "meet-hello",
+     "user": "anna"
+    },
+    {
+     "t": "meet-opened"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "stanza di un altro",
+  "ricevuto": {
+   "altro": [
+    {
+     "t": "meet-hello",
+     "user": "bob"
+    },
+    {
+     "error": "Riunione già ospitata da un altro utente",
+     "t": "meet-error"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "bussa",
+  "ricevuto": {
+   "ospite": [
+    {
+     "pid": "<pid 12>",
+     "t": "meet-waiting"
+    }
+   ],
+   "host": [
+    {
+     "data": "nome cifrato",
+     "pid": "<pid 12>",
+     "t": "meet-knock",
+     "user": null
+    }
+   ]
+  }
+ },
+ {
+  "passo": "segnale prima di entrare",
+  "ricevuto": {}
+ },
+ {
+  "passo": "ammesso",
+  "ricevuto": {
+   "ospite": [
+    {
+     "t": "meet-admitted"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "segnali",
+  "ricevuto": {
+   "ospite": [
+    {
+     "data": "da host",
+     "t": "meet-signal"
+    }
+   ],
+   "host": [
+    {
+     "data": "da ospite",
+     "pid": "<pid 12>",
+     "t": "meet-signal"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "un ospite non decide",
+  "ricevuto": {}
+ },
+ {
+  "passo": "bob bussa ed e' respinto",
+  "ricevuto": {
+   "host": [
+    {
+     "data": "bob",
+     "pid": "<pid 12>",
+     "t": "meet-knock",
+     "user": "bob"
+    }
+   ],
+   "altro": [
+    {
+     "pid": "<pid 12>",
+     "t": "meet-waiting"
+    },
+    {
+     "reason": "denied",
+     "t": "meet-ended"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "l'ospite esce",
+  "ricevuto": {
+   "host": [
+    {
+     "pid": "<pid 12>",
+     "t": "meet-left"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "l'ospite ribussa",
+  "ricevuto": {
+   "ospite": [
+    {
+     "pid": "<pid 12>",
+     "t": "meet-waiting"
+    }
+   ],
+   "host": [
+    {
+     "data": "ancora",
+     "pid": "<pid 12>",
+     "t": "meet-knock",
+     "user": null
+    }
+   ]
+  }
+ },
+ {
+  "passo": "l'host riapre la pagina",
+  "ricevuto": {
+   "ospite": [
+    {
+     "reason": "host",
+     "t": "meet-ended"
+    }
+   ],
+   "host": [
+    {
+     "reason": "replaced",
+     "t": "meet-ended"
+    }
+   ],
+   "host2": [
+    {
+     "t": "meet-hello",
+     "user": "anna"
+    },
+    {
+     "t": "meet-opened"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "l'ospite ribussa",
+  "ricevuto": {
+   "ospite": [
+    {
+     "pid": "<pid 12>",
+     "t": "meet-waiting"
+    }
+   ],
+   "host2": [
+    {
+     "data": "ancora",
+     "pid": "<pid 12>",
+     "t": "meet-knock",
+     "user": null
+    }
+   ]
+  }
+ },
+ {
+  "passo": "l'host chiude",
+  "ricevuto": {
+   "ospite": [
+    {
+     "reason": "host",
+     "t": "meet-ended"
+    }
+   ],
+   "host2": [
+    {
+     "closed": 1005
+    }
+   ]
+  }
+ },
+ {
+  "passo": "anna chiude una finestra",
+  "ricevuto": {
+   "anna2": [
+    {
+     "closed": 1005
+    }
+   ]
+  }
+ },
+ {
+  "passo": "anna chiude l'ultima",
+  "ricevuto": {
+   "anna1": [
+    {
+     "closed": 1005
+    }
+   ],
+   "bob": [
+    {
+     "friend": {
+      "bg": false,
+      "displayName": "Anna B",
+      "online": false,
+      "pqCt": "ct",
+      "pqCtOut": false,
+      "pqPublicKey": "<1579 caratteri>",
+      "psm": "",
+      "publicKey": {
+       "crv": "P-256",
+       "kty": "EC",
+       "x": "x-anna",
+       "y": "y-anna"
+      },
+      "status": "offline",
+      "username": "anna"
+     },
+     "t": "presence"
+    }
+   ]
+  }
+ },
+ {
+  "passo": "logout",
+  "http": {
+   "body": {
+    "ok": true
+   },
+   "status": 200
+  }
+ },
+ {
+  "passo": "sessione chiusa",
+  "ricevuto": {
+   "anna1": [
+    {
+     "t": "auth-failed"
+    },
+    {
+     "closed": 4001
+    }
+   ]
+  }
+ },
+ {
+  "passo": "limite di tentativi",
+  "http": {
+   "altroIp": 200,
+   "codes": [
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    401,
+    429,
+    429
+   ]
+  }
+ },
+ {
+  "passo": "file dati",
+  "db": {
+   "friendships": [
+    "anna|bob"
+   ],
+   "groups": {},
+   "invites": {},
+   "pqCts": {
+    "anna>bob": "ct"
+   },
+   "push": {},
+   "queue": {
+    "bob": [
+     {
+      "data": "x",
+      "from": "anna",
+      "id": "n1",
+      "ts": "<ts>"
+     }
+    ]
+   },
+   "secret": 43,
+   "sessions": [
+    {
+     "expires": "<expires>",
+     "username": "bob"
+    },
+    {
+     "expires": "<expires>",
+     "username": "carla"
+    },
+    {
+     "expires": "<expires>",
+     "username": "dino"
+    },
+    {
+     "expires": "<expires>",
+     "username": "anna"
+    },
+    {
+     "expires": "<expires>",
+     "username": "anna"
+    }
+   ],
+   "users": {
+    "anna": {
+     "authHash": 44,
+     "authSalt": "sale-anna",
+     "created": "<created>",
+     "displayName": "Anna B",
+     "encPrivateKey": {
+      "data": "n",
+      "iv": "n",
+      "salt": "n"
+     },
+     "hashSalt": 22,
+     "pqPublicKey": "<1579 caratteri>",
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-anna",
+      "y": "y-anna"
+     }
+    },
+    "bob": {
+     "authHash": 44,
+     "authSalt": "sale-bob",
+     "created": "<created>",
+     "displayName": "Bob",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "hashSalt": 22,
+     "pqPublicKey": "<1579 caratteri>",
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-bob",
+      "y": "y-bob"
+     }
+    },
+    "carla": {
+     "authHash": 44,
+     "authSalt": "sale-carla",
+     "created": "<created>",
+     "displayName": "Carla",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "hashSalt": 22,
+     "pqPublicKey": null,
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-carla",
+      "y": "y-carla"
+     }
+    },
+    "dino": {
+     "authHash": 44,
+     "authSalt": "sale-dino",
+     "created": "<created>",
+     "displayName": "Dino",
+     "encPrivateKey": {
+      "data": "c",
+      "iv": "b",
+      "salt": "a"
+     },
+     "hashSalt": 22,
+     "pqPublicKey": null,
+     "psm": "",
+     "publicKey": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "x-dino",
+      "y": "y-dino"
+     }
+    }
+   },
+   "vapid": [
+    87,
+    43
+   ]
+  }
+ }
+]
