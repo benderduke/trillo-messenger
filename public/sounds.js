@@ -47,6 +47,10 @@ export const sounds = {
     tone(698, 0, 0.25, { type: 'sine', gain: 0.12 });
     tone(880, 0.3, 0.35, { type: 'sine', gain: 0.12 });
   },
+  hand() {
+    tone(988, 0, 0.18, { type: 'sine', gain: 0.1 });
+    tone(1319, 0.12, 0.3, { type: 'sine', gain: 0.1 });
+  },
   hangup() {
     tone(440, 0, 0.2, { slideTo: 220 });
   },
