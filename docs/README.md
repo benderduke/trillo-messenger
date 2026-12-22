@@ -18,4 +18,4 @@ I diagrammi non di sequenza usano `!pragma layout smetana`, così si disegnano a
 
 ## Stato
 
-Documenta `main` al commit `43eaab0` (22 dicembre 2026), con le PR 1-6 unite. Unica parte segnata ⏳: le notifiche push per i messaggi di gruppo, in lavorazione.
+Documenta `main` al 22 dicembre 2026, con le PR 1-8 unite.

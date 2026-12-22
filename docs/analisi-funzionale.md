@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Versione documentata** | branch `main` al commit `43eaab0` (PR 1-6: app installabile e notifiche, note legali, crittografia post-quantistica, gruppi e ricerca, riunioni fino a 12 persone, più dispositivi, server Rust) |
+| **Versione documentata** | branch `main` al 22 dicembre 2026 (PR 1-8: app installabile e notifiche, note legali, crittografia post-quantistica, gruppi e ricerca, riunioni fino a 12 persone, più dispositivi, server Rust, notifiche di gruppo) |
 | **Data** | 22 dicembre 2026 |
 | **Documento collegato** | [Analisi tecnica](analisi-tecnica.md) |
 
@@ -133,7 +133,7 @@ G --> UC21
 
 ## 5. Requisiti funzionali
 
-Legenda: ✅ presente su `main` · ⏳ in lavorazione.
+Legenda: ✅ presente su `main`.
 
 ### 5.1 Account, profilo e dispositivi
 
@@ -201,7 +201,7 @@ Legenda: ✅ presente su `main` · ⏳ in lavorazione.
 | RF-35 | Ogni modifica di membri o nome genera una **chiave nuova**: chi esce non legge i messaggi successivi. Quando qualcuno esce da solo, il proprietario cambia chiave in automatico appena è online. | ✅ |
 | RF-36 | Il server non conosce il **nome del gruppo**. Se il server aggiungesse qualcuno di nascosto, quella persona non riceverebbe la chiave e la finestra di info lo segnalerebbe. | ✅ |
 | RF-37 | Un dispositivo nuovo o rimasto offline ritrova le chiavi del gruppo (ultime 5 epoche) e i messaggi in coda. | ✅ |
-| RF-38 | Notifica push per i messaggi di gruppo con l'app chiusa. | ⏳ in lavorazione nel thread “Aggiungere chat di gruppo e ricerca” |
+| RF-38 | Notifica push per messaggi, file e vocali di gruppo quando l'app non è davanti: mostra il nome del gruppo (letto dal dispositivo, il server non lo conosce) e chi ha scritto; il tocco apre la chat del gruppo. Le reazioni non notificano. | ✅ |
 
 ### 5.7 Ricerca
 

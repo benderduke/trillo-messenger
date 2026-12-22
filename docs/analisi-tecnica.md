@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Versione documentata** | branch `main` al commit `43eaab0` (PR 1-6 unite) |
+| **Versione documentata** | branch `main` al 22 dicembre 2026 (PR 1-8 unite) |
 | **Data** | 22 dicembre 2026 |
 | **Documento collegato** | [Analisi funzionale](analisi-funzionale.md) |
 
@@ -252,7 +252,7 @@ Connessione `wss://…/ws?token=<sessione>`, messaggi JSON con campo `t`. Un ute
 | C → S | `push-subscribe` / `push-unsubscribe` | `sub` / `endpoint` | Iscrizione Web Push del dispositivo. |
 | C → S | `group-create` / `group-update` | `gid, epoch, members[], env{}, reqId` | Solo il proprietario; `epoch` deve essere 1 o quella attuale + 1 → `group-done`, `group` ai membri, `group-removed` agli esclusi. |
 | C → S | `group-leave` | `gid` | Uscita (o chiusura se è il proprietario) → `group-removed`, gruppo segnato `rekey`. |
-| C → S | `group-relay` | `gid, id, data` | Messaggio di gruppo: una copia in coda per ogni altro membro (`relay-batch` con `gid`) → `group-stored { id, full }`. |
+| C → S | `group-relay` | `gid, id, data, notify?` | Messaggio di gruppo: una copia in coda per ogni altro membro (`relay-batch` con `gid`) → `group-stored { id, full }`; con `notify` (`msg` o `voice`) push ai membri che non hanno l'app davanti. |
 | C ↔ S | `ping` / `pong` | | Verifica del socket al ritorno in primo piano. |
 
 ### 5.6 Protocollo WebSocket delle riunioni
@@ -279,7 +279,7 @@ Il limite di 12 persone è applicato dall'host, non dal server.
 - il destinatario ha almeno un'iscrizione;
 - per i tipi non urgenti, non è partita un'altra push per la stessa coppia e tipo negli ultimi 2 s.
 
-Contenuto (cifrato per il browser): `{ kind, from, name, ts }`, **mai il testo**. Chiamate, videochiamate e trilli partono con `Urgency: high` e TTL 60 s, gli altri `normal` e TTL 24 h; i messaggi usano un `Topic` per mittente, così una nuova notifica sostituisce la precedente. Le iscrizioni che il servizio push dà per scadute (404/410) vengono cancellate. I messaggi di gruppo oggi non generano push (in lavorazione).
+Contenuto (cifrato per il browser): `{ kind, from, name, ts }`, **mai il testo**. Chiamate, videochiamate e trilli partono con `Urgency: high` e TTL 60 s, gli altri `normal` e TTL 24 h; i messaggi usano un `Topic` per mittente, così una nuova notifica sostituisce la precedente. Le iscrizioni che il servizio push dà per scadute (404/410) vengono cancellate. Per i messaggi di gruppo il contenuto ha in più `group` (id del gruppo) e `to` (destinatario), e `Topic` e limite anti-raffica sono per gruppo; il nome del gruppo non c'è, perché il server non lo conosce.
 
 ## 6. Client
 
@@ -820,8 +820,8 @@ H -> H : inoltro delle tracce di G agli altri
 ## 11. PWA, background e notifiche push
 
 - **Manifest**: `display: standalone`, `start_url` e `scope` relativi, icone 180/192/512, maskable 192/512, badge 72.
-- **Service worker** (`trillo-v5`): pre-carica la shell (compresi `vendor/noble-pq.js`, riunioni, lavagna, note legali); rete prima, cache come riserva; mai in cache `api/` e `ws`; offline restituisce `index.html` o `meet.html`.
-- **Push nel service worker**: se una finestra di Trillo è visibile e a fuoco non mostra nulla; altrimenti `setAppBadge()` e `showNotification(nome, testo per tipo)` con `tag` per mittente, `requireInteraction` e vibrazione lunga per le chiamate. Il clic apre o porta avanti l'app sulla chat del mittente.
+- **Service worker** (`trillo-v6`): pre-carica la shell (compresi `vendor/noble-pq.js`, riunioni, lavagna, note legali); rete prima, cache come riserva; mai in cache `api/` e `ws`; offline restituisce `index.html` o `meet.html`.
+- **Push nel service worker**: se una finestra di Trillo è visibile e a fuoco non mostra nulla; altrimenti `setAppBadge()` e `showNotification(nome, testo per tipo)` con `tag` per mittente, `requireInteraction` e vibrazione lunga per le chiamate. Il clic apre o porta avanti l'app sulla chat del mittente. Per i gruppi il `tag` è per gruppo, il titolo è il nome del gruppo letto da IndexedDB (`convNames` del destinatario) e il clic apre la chat del gruppo (`#chat=g:…`).
 - **Iscrizione**: dopo il permesso, `pushManager.subscribe` con la chiave di `api/push-key` (se il server ha cambiato chiave l'iscrizione viene rifatta) e `push-subscribe` sul WebSocket.
 
 ```plantuml
@@ -960,14 +960,13 @@ Il client è dentro l'eseguibile: modificare i file in `~/trillo/public` non ha 
 | Enumerazione utenti | Sale fittizio stabile, stesso errore per utente o password | La registrazione rivela se un nome è occupato |
 | Brute force | 30 tentativi / 15 min per IP reale del client | Molti IP diversi |
 | XSS | CSP `script-src 'self'`, testo inserito con `textContent` | — |
-| Contenuto delle push | Solo tipo e mittente, cifrati per il browser (RFC 8291) | I servizi push vedono quando arriva una notifica |
+| Contenuto delle push | Solo tipo, mittente e id del gruppo, cifrati per il browser (RFC 8291) | I servizi push vedono quando arriva una notifica |
 | Ospite non invitato in riunione | Segreto nel frammento dell'URL, nome cifrato, sala d'attesa | Chi ha il link può bussare |
 | Host di riunione malevolo | — (per progetto l'host vede tutto) | Dichiarato nelle note legali |
 | Furto della chiave privata | — | Nessuna forward secrecy |
 
 ## 15. Debito tecnico e prossimi passi
 
-- **Notifiche push per i messaggi di gruppo** (in lavorazione).
 - **Double Ratchet** (forward secrecy) per le conversazioni a due; firme per mittente nei gruppi.
 - **Coda offline per dispositivo**: oggi il primo dispositivo che conferma fa cancellare i blob anche per gli altri.
 - **Sincronizzazione della cronologia** tra i dispositivi dello stesso utente.
