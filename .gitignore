@@ -1,3 +1,5 @@
 node_modules/
 data/
 tests/shots/
+server-rs/target/
+dist/

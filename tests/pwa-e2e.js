@@ -23,6 +23,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------ finto servizio push
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+  '-addext', 'subjectAltName=DNS:localhost', '-addext', 'basicConstraints=critical,CA:FALSE',
   '-keyout', path.join(TMP, 'k.pem'), '-out', path.join(TMP, 'c.pem')], { stdio: 'ignore' });
 const pushes = [];
 https
@@ -92,9 +93,11 @@ const setHidden = (page, hidden) =>
   }, hidden);
 
 (async () => {
-  const server = spawn(process.execPath, ['server.js'], {
+  // SERVER_CMD: per provare il server Rust al posto di quello Node
+  const [cmd, ...args] = (process.env.SERVER_CMD || `${process.execPath} server.js`).split(' ');
+  const server = spawn(cmd, args, {
     cwd: path.join(__dirname, '..'),
-    env: { ...process.env, PORT: String(PORT), DATA_FILE, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    env: { ...process.env, PORT: String(PORT), DATA_FILE, NODE_EXTRA_CA_CERTS: path.join(TMP, 'c.pem'), SSL_CERT_FILE: path.join(TMP, 'c.pem') },
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   await sleep(800);
