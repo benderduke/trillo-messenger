@@ -51,6 +51,7 @@ Il limite di 30 tentativi di accesso ogni 15 minuti vale per indirizzo IP: per q
 ## App sul telefono e background
 
 - **Installazione**: manifest completo (icone normali e *maskable*, `display: standalone`) e service worker. Su Android/Chrome compare il pulsante 📲 o “Installa app” nel menu; su iPhone/iPad si installa da Safari con Condividi → “Aggiungi alla schermata Home”. Il menu ⋯ spiega come fare sul dispositivo in uso.
+- **Avvio senza server**: su un dispositivo già usato Trillo si apre anche se il server (o internet) non c'è. Sblocca le chiavi, mostra amici, gruppi e cronologia, avvisa con una striscia gialla e si ricollega da solo quando il server torna. Senza server si legge ma non si invia (tranne nelle chat P2P già aperte in quel momento), e servono il server il primo accesso su un dispositivo e il rientro dopo “Esci”.
 - **Notifiche push** (Web Push con chiavi VAPID, generate al primo avvio e salvate nel file dati): messaggi, trilli, vocali, inviti alle riunioni e chiamate avvisano anche con l'app chiusa. La notifica dice solo *chi* e *che cosa* (“ti ha scritto un messaggio”): il testo resta cifrato e si legge aprendo l'app. Il server manda la push solo se nessuna finestra dell'utente è in primo piano.
 - **Telefono in background**: se l'app resta nascosta per 15 secondi (e non c'è una chiamata o un file in corso), il telefono chiude il P2P e lo dice al server. Gli amici vedono “app in background” e mandano tutto via server, cifrato, con la notifica push; niente va perso anche se il sistema congela o chiude la pagina.
 - **Chiamate verso un telefono in background**: la chiamata fa “squillare” il telefono con una notifica urgente e aspetta fino a 45 secondi che l'amico apra l'app; appena torna in primo piano il P2P si ricrea e la chiamata suona.
@@ -206,6 +207,12 @@ Per l'app installabile, le notifiche push e il telefono in background (avvia da 
 
 ```bash
 npm run test:pwa
+```
+
+Per l'avvio senza server, con connessione rifiutata, server muto e nginx senza Trillo (avvia da solo server e proxy):
+
+```bash
+npm run test:offline
 ```
 
 Riunione da 8 persone (scatta l'inoltro dei soli video di chi parla), lavagna e schermo: `npm run test:meet-big` con lo stesso server.

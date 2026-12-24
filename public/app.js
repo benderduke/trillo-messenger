@@ -48,6 +48,8 @@ const S = {
   stopped: false,
   invite: null,
   initialSync: false,
+  online: false, // collegati al server in questo momento
+  config: false, // api/config letta (server ICE)
   pushOn: false, // notifiche push attive su questo dispositivo
   bg: false, // app in background sul telefono: niente P2P, si passa dal server
   reconnTimer: null,
@@ -83,10 +85,7 @@ async function boot() {
     else if (S.invite && !S.session) $('#invite-banner').hidden = false;
   });
   setupTabGuard();
-  fetch(BASE + 'api/config')
-    .then((r) => r.json())
-    .then((c) => c.iceServers && (S.iceServers = c.iceServers))
-    .catch(() => {});
+  loadConfig();
   setupAuthUI();
   setupMainUI();
   const last = localStorage.getItem('trillo.lastUser');
@@ -104,6 +103,14 @@ async function boot() {
     }
   }
   showAuth();
+}
+
+async function loadConfig() {
+  try {
+    const c = await getJson(BASE + 'api/config', {}, 5000);
+    if (c.iceServers) S.iceServers = c.iceServers;
+    S.config = true;
+  } catch {}
 }
 
 function parseInvite() {
@@ -182,12 +189,19 @@ function setupAuthUI() {
   });
 }
 
-async function api(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+// Richiesta al server con un tempo massimo: se il Raspberry e' spento la connessione
+// puo' restare appesa per minuti. 502-504 = nginx risponde ma Trillo e' fermo.
+async function getJson(path, opts = {}, ms = 15000) {
+  let r;
+  try {
+    r = await fetch(path, { ...opts, signal: AbortSignal.timeout(ms) });
+  } catch {}
+  if (!r || (r.status >= 502 && r.status <= 504)) throw new Error('Il server non risponde: per accedere o registrarsi serve il collegamento. Riprova tra poco.');
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || 'Errore del server');
   return data;
 }
+const api = (path, body, ms) => getJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, ms);
 
 async function register(username, displayName, password) {
   const identity = await C.generateIdentity();
@@ -205,7 +219,7 @@ async function register(username, displayName, password) {
 }
 
 async function login(username, password) {
-  const pre = await fetch(BASE + 'api/prelogin?username=' + encodeURIComponent(username)).then((r) => r.json());
+  const pre = await getJson(BASE + 'api/prelogin?username=' + encodeURIComponent(username));
   const authKey = await C.deriveAuthKey(password, pre.authSalt);
   const res = await api(BASE + 'api/login', { username, authKey });
   let unwrapped;
@@ -252,10 +266,15 @@ function showAuth(message) {
 }
 
 async function logout(wipe) {
-  await stopPush();
+  if (!S.online) {
+    const ok = await confirmBox('Il server non risponde: se esci adesso non potrai rientrare, né leggere le chat, finché non torna raggiungibile. Uscire lo stesso?');
+    if (!ok) return;
+  }
+  await Promise.race([stopPush(), new Promise((r) => setTimeout(r, 5000))]);
   S.stopped = true;
+  clearTimeout(snapTimer);
   try {
-    await api(BASE + 'api/logout', { token: S.session.token });
+    await api(BASE + 'api/logout', { token: S.session.token }, 5000);
   } catch {}
   try {
     S.ws && S.ws.close();
@@ -266,7 +285,10 @@ async function logout(wipe) {
   if (wipe) {
     S.store.db.close();
     await LocalStore.destroy(u);
-  } else await S.store.del('session');
+  } else {
+    await S.store.del('session');
+    await S.store.del('snapshot');
+  }
   localStorage.removeItem('trillo.lastUser');
   location.reload();
 }
@@ -276,16 +298,69 @@ function startApp() {
   S.stopped = false;
   $('#auth').hidden = true;
   $('#main').hidden = false;
+  // prima quello che c'e' sul dispositivo, poi (in coda) quello che dice il server
+  S.serverQueue = S.serverQueue.then(loadSnapshot).catch((e) => console.warn('copia locale', e));
   connect();
 }
 
+// ---------------------------------------------------------------- avvio senza server
+// L'ultimo stato ricevuto dal server (profilo, amici, gruppi) resta anche in IndexedDB:
+// all'avvio lo si carica subito, cosi' lista, chiavi e cronologia ci sono anche se il
+// server non risponde. Appena arriva lo "state" vero, vale quello.
+let snapTimer = null;
+const SNAPSHOT_ON = new Set(['self', 'presence', 'friend-added', 'friend-removed', 'pq-ct', 'group', 'group-removed']);
+
+async function loadSnapshot() {
+  const snap = await S.store.get('snapshot');
+  if (snap && !S.initialSync) {
+    setMe(snap.me);
+    for (const p of snap.friends) await upsertFriend({ ...p, online: false, bg: false, status: 'offline' }, { quiet: true });
+    // rekey: solo su richiesta attuale del server
+    for (const v of snap.groups) await onGroupState({ ...v, rekey: false });
+  }
+  renderContacts();
+  handlePendingHash();
+}
+
+async function saveSnapshot() {
+  clearTimeout(snapTimer);
+  snapTimer = null;
+  if (!S.initialSync || S.stopped) return;
+  await S.store
+    .set('snapshot', { me: S.me, friends: [...S.friends.values()].map((f) => f.profile), groups: [...S.groups.values()].map((g) => g.view) })
+    .catch((e) => console.warn('copia locale', e));
+}
+function snapshotSoon() {
+  if (!snapTimer) snapTimer = setTimeout(saveSnapshot, 1000);
+}
+
+// Sessione non piu' valida: via dalla memoria amici, chiavi e finestre, che potrebbero
+// restare a un altro utente che accede da qui.
+function resetMemory() {
+  clearTimeout(snapTimer);
+  snapTimer = null;
+  for (const f of S.friends.values()) closeLinks(f);
+  for (const chat of [...S.chats.values()]) closeChat(chat);
+  S.friends.clear();
+  S.groups.clear();
+  S.me = null;
+  S.selfKey = null;
+  S.initialSync = false;
+}
+
+const CONNECT_TIMEOUT = 10000;
 function connect() {
   if (S.stopped) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = (S.ws = new WebSocket(`${proto}://${location.host}${BASE}ws?token=${encodeURIComponent(S.session.token)}`));
+  // server spento: il tentativo puo' restare appeso per minuti, meglio ricominciare
+  const giveUp = setTimeout(() => ws.close(), CONNECT_TIMEOUT);
+  if (!S.online) offlineSoon();
   ws.onopen = () => {
+    clearTimeout(giveUp);
     S.wsBackoff = 1000;
     setConn(true);
+    if (!S.config) S.serverQueue = S.serverQueue.then(loadConfig);
     reportVisibility();
   };
   ws.onmessage = (e) => {
@@ -298,8 +373,10 @@ function connect() {
     S.serverQueue = S.serverQueue.then(() => onServer(m)).catch((err) => console.error('server msg', m.t, err));
   };
   ws.onclose = () => {
+    clearTimeout(giveUp);
+    if (S.ws !== ws) return; // gia' sostituito da un collegamento nuovo
     setConn(false);
-    if (S.ws !== ws || S.stopped) return;
+    if (S.stopped) return;
     clearTimeout(S.reconnTimer);
     S.reconnTimer = setTimeout(connect, S.wsBackoff);
     S.wsBackoff = Math.min(S.wsBackoff * 2, 30000);
@@ -331,6 +408,19 @@ function setConn(ok) {
   const d = $('#conn-dot');
   d.className = 'conn-dot ' + (ok ? 'ok' : 'bad');
   d.title = ok ? 'Connesso al server' : 'Disconnesso, riprovo...';
+  S.online = ok;
+  if (ok) {
+    clearTimeout(offlineTimer);
+    offlineTimer = null;
+    $('#offline-banner').hidden = true;
+  } else offlineSoon();
+  for (const c of S.chats.values()) updateChatHeader(c.f);
+}
+
+// L'avviso compare solo se il server manca da qualche secondo, non a ogni breve interruzione.
+let offlineTimer = null;
+function offlineSoon() {
+  if (!offlineTimer) offlineTimer = setTimeout(() => ($('#offline-banner').hidden = S.stopped), 3000);
 }
 
 async function onServer(m) {
@@ -339,10 +429,13 @@ async function onServer(m) {
     S.reqs.delete(m.reqId);
     return;
   }
+  if (SNAPSHOT_ON.has(m.t)) snapshotSoon();
   switch (m.t) {
     case 'auth-failed':
       S.stopped = true;
+      resetMemory();
       await S.store.del('session');
+      await S.store.del('snapshot');
       localStorage.removeItem('trillo.lastUser');
       showAuth('Sessione scaduta, accedi di nuovo.');
       break;
@@ -357,6 +450,7 @@ async function onServer(m) {
       for (const gid of [...S.groups.keys()]) if (!gids.has(gid)) await onGroupRemoved(gid, false);
       for (const v of m.groups || []) await onGroupState(v);
       S.initialSync = true;
+      saveSnapshot();
       renderContacts();
       if (S.invite) processInvite();
       setupPush();
@@ -458,8 +552,12 @@ function setupMainUI() {
     const v = $(field === 'psm' ? '#me-psm' : '#me-name').value.trim();
     if (field === 'displayName' && !v) return setMe(S.me);
     if (S.me && S.me[field] !== v) {
+      if (!wsSend({ t: 'presence', [field]: v })) {
+        toast('Senza server', 'Nome e messaggio personale si possono cambiare solo quando il server risponde.');
+        return setMe(S.me);
+      }
       S.me[field] = v;
-      wsSend({ t: 'presence', [field]: v });
+      snapshotSoon();
     }
   };
   for (const [id, field] of [['#me-name', 'displayName'], ['#me-psm', 'psm']]) {
@@ -509,10 +607,11 @@ function setupMainUI() {
 
 function showMenu() {
   modal('Il mio account', async (body, close) => {
-    const fp = await C.fingerprint(S.me.publicKey);
+    // S.me manca solo se il server non ha mai risposto e non c'e' ancora una copia locale
+    const fp = S.me && (await C.fingerprint(S.me.publicKey));
     body.append(
-      h('p', {}, 'Sei connesso come ', h('b', { text: S.me.displayName }), ` (@${S.me.username}).`),
-      h('p', { class: 'hint', text: 'Impronta della tua chiave pubblica: ' + fp }),
+      h('p', {}, S.online ? 'Sei connesso come ' : 'Senza server. Il tuo account è ', h('b', { text: S.me ? S.me.displayName : me() }), ` (@${me()}).`),
+      fp ? h('p', { class: 'hint', text: 'Impronta della tua chiave pubblica: ' + fp }) : '',
       h('p', {
         class: 'hint',
         text: S.session.pqSeed
@@ -674,6 +773,10 @@ function renderContacts() {
   const q = $('#search').value.trim().toLowerCase();
   box.textContent = '';
   const all = [...S.friends.values()].sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName));
+  if (!all.length && !S.groups.size && !S.me) {
+    box.append(h('div', { class: 'empty', text: 'La lista degli amici arriva appena il server risponde.' }));
+    return;
+  }
   if (!all.length && !S.groups.size) {
     box.append(h('div', { class: 'empty' }, 'Non hai ancora amici.', h('br'), 'Clicca su “➕ Amico” per creare un link d\'invito e mandalo a chi vuoi.'));
     updateTitle();
@@ -793,6 +896,7 @@ async function processInvite() {
               const res = await request({ t: 'invite-accept', token: inv.token });
               if (res.error) throw new Error(res.error);
               await upsertFriend(res.friend, { quiet: true });
+              snapshotSoon();
               const f = S.friends.get(res.friend.username);
               await checkPin(f, true);
               renderContacts();
@@ -1384,6 +1488,7 @@ function shake(el) {
   setTimeout(() => el.classList.remove('shake'), 800);
 }
 
+const NO_SERVER = '⚠️ senza server: puoi leggere, non inviare';
 function updateChatHeader(f) {
   const chat = S.chats.get(f.profile.username);
   if (!chat) return;
@@ -1400,6 +1505,7 @@ function updateChatHeader(f) {
   const direct = isDirect(f);
   const ls = $('.link-state', el);
   ls.textContent = (direct ? '🔒 diretto P2P' : p.online && p.bg ? '🔒 app in background: via server, con notifica' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda') + (f.key2 ? ' · 🛡️ PQ' : '');
+  if (!direct && !S.online) ls.textContent = NO_SERVER;
   ls.className = 'link-state' + (direct ? ' p2p' : '');
   ls.title = direct
     ? 'Connessione diretta tra i vostri browser, cifrata end-to-end'
@@ -2039,6 +2145,7 @@ function updateGroupHeader(g, chat) {
   const ls = $('.link-state', el);
   const ready = g.keys.has(g.view.epoch);
   ls.textContent = (ready ? '🔒 gruppo cifrato' : '⏳ in attesa della chiave') + (ready && g.pq ? ' · 🛡️ PQ' : '');
+  if (!S.online) ls.textContent = NO_SERVER;
   ls.className = 'link-state';
   ls.title = ready
     ? `Messaggi cifrati end-to-end con la chiave del gruppo (epoca ${g.view.epoch}), che il server non conosce.` + (g.pq ? ' Chiave ricevuta con cifratura ibrida post-quantistica (P-256 + ML-KEM-768).' : '')
@@ -2623,10 +2730,12 @@ function wakeConnection() {
 
 function handlePendingHash() {
   const p = S.pendingHash;
-  if (!p || !S.initialSync || S.stopped) return;
+  if (!p || S.stopped) return;
+  // la chat si apre anche dalla copia locale; per il resto aspettiamo il server
+  const f = p.chat && (p.chat.startsWith('g:') ? S.groups.get(p.chat.slice(2)) : S.friends.get(p.chat));
+  if (!f && !S.initialSync) return;
   S.pendingHash = null;
   if (p.meet) return $('#btn-meet').click();
-  const f = p.chat.startsWith('g:') ? S.groups.get(p.chat.slice(2)) : S.friends.get(p.chat);
   if (f) openChat(f);
 }
 

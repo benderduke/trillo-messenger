@@ -145,6 +145,7 @@ Legenda: ✅ presente su `main`.
 | RF-04 | Gli account creati prima della crittografia post-quantistica vengono aggiornati in automatico al primo accesso con la password, senza perdere amici né cronologia. | ✅ |
 | RF-05 | Massimo 30 tentativi di accesso ogni 15 minuti per **indirizzo IP**, anche dietro il reverse proxy. | ✅ |
 | RF-06 | La sessione resta valida 30 giorni; riaprendo l'app non serve rifare l'accesso. | ✅ |
+| RF-06b | **Avvio senza server**: su un dispositivo già usato l'app si apre, sblocca le chiavi e mostra amici, gruppi e cronologia anche se il server non risponde, poi si ricollega da sola. Senza server non si inviano messaggi (tranne nelle chat P2P già aperte) e non si può accedere da un dispositivo nuovo. | ✅ |
 | RF-07 | Uscita semplice (le chat restano sul dispositivo) oppure uscita con **cancellazione** delle chat locali. | ✅ |
 | RF-08 | Modifica di nome visualizzato, messaggio personale (max 140) e stato; le modifiche arrivano subito agli amici e agli altri dispositivi dell'utente. Con lo stato **Invisibile** agli amici si appare Offline. | ✅ |
 | RF-09 | **Più dispositivi insieme**: lo stesso utente può essere online da telefono e PC; messaggi, file e chiamate degli amici arrivano a tutti i dispositivi collegati. Ogni dispositivo ha la propria cronologia. | ✅ |
