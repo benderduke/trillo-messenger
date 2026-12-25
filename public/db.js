@@ -41,10 +41,10 @@ export class LocalStore {
     await req(store.put(msg));
     return true;
   }
-  // Restituisce false se nel frattempo il messaggio e' stato cancellato: chi ne tiene
+  // Restituisce false se nel frattempo il messaggio e' stato cancellato (o non c'e' piu'): chi ne tiene
   // ancora una copia in memoria (invio, trasferimento, reazione) non deve riscriverlo.
   async updateMessage(msg) {
-    return !!(await this.replaceMessage(msg.id, (cur) => (cur && cur.deleted ? null : { msg })));
+    return !!(await this.replaceMessage(msg.id, (cur) => (!cur || cur.deleted ? null : { msg })));
   }
   // Legge e sostituisce un messaggio in un'unica transazione. decide(attuale) restituisce
   // null (non toccare) oppure { msg, kv: [chiave, valore] }, con kv salvato insieme.

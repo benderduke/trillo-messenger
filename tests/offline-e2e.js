@@ -23,6 +23,7 @@ const check = (ok, what) => {
 
 // ------------------------------------------------------------ proxy con guasti
 let mode = 'ok';
+let mute = false;
 const socks = new Set();
 const proxy = http.createServer((req, res) => {
   if (mode === 'closed') return req.socket.destroy();
@@ -46,7 +47,8 @@ proxy.on('upgrade', (req, sock, head) => {
   const up = net.connect(PORT, 'localhost', () => {
     up.write(`${req.method} ${req.url.slice(7)} HTTP/1.1\r\n` + Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n') + '\r\n\r\n');
     up.write(head);
-    up.pipe(sock).pipe(up);
+    sock.pipe(up);
+    up.on('data', (d) => mute || sock.write(d)); // mute: le conferme del server si perdono
   });
   up.on('error', () => sock.destroy());
   up.on('close', () => sock.destroy());
@@ -171,14 +173,75 @@ async function say(U, win, text) {
     await A.page.waitForSelector('.modal-body >> text=non potrai rientrare');
     await A.page.click('.modal-close');
 
+    // ---- scritti senza server: restano in attesa, anche riaprendo l'app
+    await A.page.click('.c-name:text-is("Bob")');
+    for (const t of ['In coda uno', 'In coda due', 'Da cancellare', 'In coda tre']) {
+      await say(A, BOB, t);
+      await A.page.waitForSelector(`${BOB} .msg.out:has-text("${t}") .tick:has-text("in attesa")`);
+    }
+    await A.page.setInputFiles(`${BOB} .file-input`, { name: 'foto.txt', mimeType: 'text/plain', buffer: Buffer.from('contenuto del file') });
+    await A.page.waitForSelector(`${BOB} .file-card:has-text("foto.txt"):has-text("Parte appena")`);
+    await A.page.setInputFiles(`${BOB} .file-input`, { name: 'segreta.txt', mimeType: 'text/plain', buffer: Buffer.from('non spedire') });
+    await A.page.waitForSelector(`${BOB} .file-card:has-text("segreta.txt"):has-text("Parte appena")`);
+    await A.page.click('.c-name:text-is("Gita al lago")');
+    await say(A, GROUP, 'Gruppo in coda');
+    await A.page.setInputFiles(`${GROUP} .file-input`, { name: 'mappa.txt', mimeType: 'text/plain', buffer: Buffer.from('mappa') });
+    await A.page.waitForSelector(`${GROUP} .msg.out.file .tick:has-text("in attesa")`);
+    await openApp(A, '#chat=bob');
+    await A.page.waitForSelector(`${BOB} .msg.out:has-text("In coda tre") .tick:has-text("in attesa")`);
+    // cancellati prima di partire: spariscono e basta, nessuno da avvisare
+    for (const t of ['Da cancellare', 'segreta.txt']) {
+      const m = `${BOB} .msg.out:has-text("${t}")`;
+      await A.page.hover(m);
+      await A.page.click(`${m} .del-btn`);
+      await A.page.waitForSelector('#modal >> text=non verrà spedito');
+      await A.page.click('#modal .actions button:text-is("Elimina")');
+      await A.page.waitForSelector(m, { state: 'detached' });
+    }
+    check((await A.page.locator(`${BOB} .msg.deleted`).count()) === 0, 'segnaposto per un messaggio mai partito');
+    log('scritti senza server: in attesa, anche dopo aver riaperto l\'app');
+
     // ---- il server torna: ricollegamento da solo, senza ricaricare
     setMode('ok');
     await A.page.waitForSelector('#conn-dot.ok', { timeout: 45000 });
     check(await A.page.isHidden('#offline-banner'), 'avviso rimasto acceso');
+    await B.page.waitForSelector(`${ALICE} .msg.in:has-text("In coda tre")`, { timeout: 45000 });
+    const got = await B.page.$$eval(`${ALICE} .msg.in.text .body`, (l) => l.map((x) => x.textContent).filter((t) => /In coda|cancellare/.test(t)));
+    check(got.join() === 'In coda uno,In coda due,In coda tre', 'coda sbagliata: ' + got);
+    await B.page.click('.c-name:text-is("Gita al lago")');
+    await B.page.waitForSelector(`${GROUP} .msg.in:has-text("Gruppo in coda")`);
+    await B.page.waitForSelector(`${GROUP} .msg.in:has-text("mappa.txt")`);
+    await B.page.click('.c-name:text-is("Alice")');
+    await B.page.click(`${ALICE} .file-card:has-text("foto.txt") >> text=Accetta`, { timeout: 60000 });
+    await B.page.waitForSelector(`${ALICE} .file-card:has-text("foto.txt"):has-text("Ricevuto")`);
+    check((await B.page.locator('text=segreta.txt').count()) === 0 && (await B.page.locator(`${ALICE} .msg.deleted`).count()) === 0, 'bob sa dei messaggi cancellati prima di partire');
+    await A.page.waitForFunction(() => ![...document.querySelectorAll('.msg.out')].some((m) => /attesa|…/.test(m.querySelector('.tick')?.textContent || '')));
+    const left = await A.page.evaluate(async () => {
+      const db = await new Promise((r) => (indexedDB.open('trillo-alice').onsuccess = (e) => r(e.target.result)));
+      return new Promise((r) => (db.transaction('kv').objectStore('kv').get('outbox').onsuccess = (e) => r(e.target.result)));
+    });
+    check(left.length === 0, 'coda non svuotata: ' + left);
+    log('server tornato: testi in ordine, gruppo e file partiti da soli, quello cancellato no');
     await A.page.waitForSelector(`${BOB} .link-state.p2p`, { timeout: 60000 });
     await say(A, BOB, 'Eccomi di nuovo');
     await B.page.waitForSelector(`${ALICE} .msg.in:has-text("Eccomi di nuovo")`);
     log('server tornato: ricollegata da sola, P2P e messaggi ok');
+
+    // ---- il server riceve ma la conferma si perde: si rispedisce, senza doppioni
+    await A.page.click('.c-name:text-is("Gita al lago")');
+    mute = true;
+    await say(A, GROUP, 'Conferma persa');
+    await sleep(500);
+    check((await A.page.textContent(`${GROUP} .msg.out:has-text("Conferma persa") .tick`)) === '…', 'confermato senza conferma');
+    setMode('closed');
+    await A.page.waitForSelector(`${GROUP} .msg.out:has-text("Conferma persa") .tick:has-text("in attesa")`);
+    mute = false;
+    setMode('ok');
+    await A.page.waitForSelector(`${GROUP} .msg.out:has-text("Conferma persa") .tick:text-is("✓")`, { timeout: 45000 });
+    await B.page.waitForSelector(`${GROUP} .msg.in:has-text("Conferma persa")`, { timeout: 45000 });
+    await sleep(1000);
+    check((await B.page.locator(`${GROUP} .msg.in:has-text("Conferma persa")`).count()) === 1, 'messaggio doppio');
+    log('conferma persa: rispedito, arrivato una volta sola');
 
     // ---- dispositivo mai usato: messaggio chiaro invece di un errore tecnico
     const ctx = await browser.newContext();
