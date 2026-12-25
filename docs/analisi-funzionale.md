@@ -180,6 +180,7 @@ Legenda: ✅ presente su `main`.
 | RF-23 | Stati di consegna: `…` invio, `✓` inviato in diretta, `🕓` in coda sul server, `✓✓` consegnato, `⚠️` non inviato. | ✅ |
 | RF-24 | Messaggi, trilli, vocali, reazioni e inviti a riunione arrivano anche se l'amico è **offline** o ha l'app in background: restano cifrati in coda sul server (max 14 giorni, 500 elementi per destinatario). | ✅ |
 | RF-25 | **Reazioni** 👍 ❤️ 😂 😮 😢 🙏 ai messaggi, nelle chat a due e nei gruppi. | ✅ |
+| RF-25b | **Cancellazione** 🗑: chi ha scritto un messaggio, vocale o file può eliminarlo per tutti (nelle chat a due e nei gruppi) o solo per sé; chi l'ha ricevuto lo elimina solo dalla propria chat, su quel dispositivo. Il contenuto sparisce dall'archivio e al suo posto resta “Messaggio eliminato”. Senza server la richiesta è conservata e parte al ritorno. Non può togliere ciò che l'altro ha già salvato o copiato. | ✅ |
 | RF-26 | **Trillo**: la finestra del destinatario trema, suona e il telefono vibra. Massimo uno ogni 5 secondi. | ✅ |
 | RF-27 | **Messaggi vocali** fino a 2 minuti. | ✅ |
 | RF-28 | Cronologia salvata **solo nel browser**, separata per utente; si può cancellare per conversazione. Un messaggio già ricevuto non viene mostrato due volte. | ✅ |

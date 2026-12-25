@@ -618,12 +618,13 @@ Oggetti JSON con campo `k`, sigillati con `sealFor` (v2 se disponibile).
 | `voice` | `id, ts, mime, data, duration` | P2P e/o relay | `voice` |
 | `meet-invite` | `id, ts, url` | P2P e/o relay | `meet` |
 | `react` | `ref, emoji, on, ts` | P2P e/o relay | |
+| `del` | `id, ref` | P2P **e** relay | Cancella il messaggio `ref`. Chi riceve la applica solo se `ref` è un messaggio in entrata, della stessa conversazione, scritto da chi la manda. Il record diventa un segnaposto senza contenuto; se arriva prima del messaggio, il segnaposto lo farà scartare. Chi la manda la conserva in `kv` (`del:<id>`) fino a `relay-stored` / `group-stored`. |
 | `ack` | `ids[]` | P2P e/o relay | |
 | `typing` | | solo P2P | |
 | `file-offer` / `file-accept` / `file-reject` | `id, …, transfer` | solo P2P | |
 | `call` | `action: invite/accept/reject/busy/end/taken, callId, video?` | solo P2P (su un link preciso dopo la risposta) | `call` / `video` via `notify` o `ring` |
 
-Nei gruppi (`g<epoca>.iv.ct`) i tipi sono `msg`, `voice`, `file` (max 2 MB, contenuto in base64) e `react`.
+Nei gruppi (`g<epoca>.iv.ct`) i tipi sono `msg`, `voice`, `file` (max 2 MB, contenuto in base64), `react` e `del`.
 
 **Framing sul DataChannel `chat`:** `{"s": sealed}`, oppure frammenti `{"fr", "i", "n", "d"}` sopra i 60 000 caratteri. **DataChannel `file`:** `uint32 transfer` + fino a 16 KiB.
 
@@ -942,6 +943,7 @@ Il client è dentro l'eseguibile: modificare i file in `~/trillo/public` non ha 
 | `npm run test:meet-big` | Riunione da 8 persone: inoltro selettivo, lavagna, schermo. |
 | `npm run test:pwa` | App in `/trillo/` dietro un proxy, service worker, push con un finto servizio push, telefono in background, chiamata che sveglia. |
 | `npm run test:offline` | Avvio senza server (connessione rifiutata, server muto, 502): amici, gruppi, cronologia, chiavi; ricollegamento da solo; sessione scaduta. |
+| `npm run test:delete` | Cancellazione per tutti e solo per sé: diretta, file (anche a metà invio), amico offline, gruppo, richiesta contraffatta, senza server. |
 | `npm run test:rust` | Test unitari Rust. |
 | `npm run test:protocol` | Stesse risposte da Node e Rust, passo per passo (`SERVER_CMD="node server.js"` per Node). |
 | `npm run test:migration` | Node → Rust → Node sullo stesso file dati. |

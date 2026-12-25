@@ -143,7 +143,7 @@ export class PeerLink extends EventTarget {
       buf.set(new Uint8Array(part), 4);
       this.file.send(buf.buffer);
       sent += part.byteLength;
-      onProgress && onProgress(sent / blob.size);
+      if (onProgress && onProgress(sent / blob.size) === false) throw new Error('Invio annullato');
     }
   }
 

@@ -121,6 +121,7 @@ Non conserva mai messaggi in chiaro, né la cronologia, né i file.
 - Registrazione/accesso, stato (Online, Occupato, Torno subito, Invisibile), nome e messaggio personale modificabili.
 - Lista amici con sezioni Gruppi/Online/Offline, notifiche di ingresso in linea.
 - **Chat di gruppo** cifrate end-to-end e **reazioni** (👍 ❤️ 😂 😮 😢 🙏) anche nelle chat a due.
+- **Cancellazione** (🗑 accanto al messaggio): chi ha scritto un messaggio o un file lo elimina per tutti, chi l'ha ricevuto solo dalla propria chat. Funziona anche senza server: la richiesta parte da sola al ritorno.
 - **Ricerca** nei messaggi e nei file di tutte le conversazioni, solo sul dispositivo.
 - Finestre di chat trascinabili e ridimensionabili (a schermo intero su telefono), emoticon testuali convertite automaticamente (`:)` → 🙂), “sta scrivendo...”, ricevute di consegna.
 - **Trillo**: fa tremare la finestra dell'amico, con suono e vibrazione sul telefono.
@@ -207,6 +208,12 @@ Per l'app installabile, le notifiche push e il telefono in background (avvia da 
 
 ```bash
 npm run test:pwa
+```
+
+Per la cancellazione di messaggi e file (in diretta, in coda, senza server, nei gruppi, richieste contraffatte):
+
+```bash
+npm run test:delete
 ```
 
 Per l'avvio senza server, con connessione rifiutata, server muto e nginx senza Trillo (avvia da solo server e proxy):
