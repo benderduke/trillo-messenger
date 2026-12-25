@@ -181,19 +181,24 @@ async function say(U, win, text) {
     }
     await A.page.setInputFiles(`${BOB} .file-input`, { name: 'foto.txt', mimeType: 'text/plain', buffer: Buffer.from('contenuto del file') });
     await A.page.waitForSelector(`${BOB} .file-card:has-text("foto.txt"):has-text("Parte appena")`);
+    await A.page.setInputFiles(`${BOB} .file-input`, { name: 'segreta.txt', mimeType: 'text/plain', buffer: Buffer.from('non spedire') });
+    await A.page.waitForSelector(`${BOB} .file-card:has-text("segreta.txt"):has-text("Parte appena")`);
     await A.page.click('.c-name:text-is("Gita al lago")');
     await say(A, GROUP, 'Gruppo in coda');
     await A.page.setInputFiles(`${GROUP} .file-input`, { name: 'mappa.txt', mimeType: 'text/plain', buffer: Buffer.from('mappa') });
     await A.page.waitForSelector(`${GROUP} .msg.out.file .tick:has-text("in attesa")`);
     await openApp(A, '#chat=bob');
     await A.page.waitForSelector(`${BOB} .msg.out:has-text("In coda tre") .tick:has-text("in attesa")`);
-    // cancellato prima di partire: basta togliere il record dall'archivio
-    await A.page.evaluate(async () => {
-      const db = await new Promise((r) => (indexedDB.open('trillo-alice').onsuccess = (e) => r(e.target.result)));
-      const st = db.transaction('messages', 'readwrite').objectStore('messages');
-      const all = await new Promise((r) => (st.getAll().onsuccess = (e) => r(e.target.result)));
-      st.delete(all.find((m) => m.text === 'Da cancellare').id);
-    });
+    // cancellati prima di partire: spariscono e basta, nessuno da avvisare
+    for (const t of ['Da cancellare', 'segreta.txt']) {
+      const m = `${BOB} .msg.out:has-text("${t}")`;
+      await A.page.hover(m);
+      await A.page.click(`${m} .del-btn`);
+      await A.page.waitForSelector('#modal >> text=non verrà spedito');
+      await A.page.click('#modal .actions button:text-is("Elimina")');
+      await A.page.waitForSelector(m, { state: 'detached' });
+    }
+    check((await A.page.locator(`${BOB} .msg.deleted`).count()) === 0, 'segnaposto per un messaggio mai partito');
     log('scritti senza server: in attesa, anche dopo aver riaperto l\'app');
 
     // ---- il server torna: ricollegamento da solo, senza ricaricare
@@ -209,8 +214,8 @@ async function say(U, win, text) {
     await B.page.click('.c-name:text-is("Alice")');
     await B.page.click(`${ALICE} .file-card:has-text("foto.txt") >> text=Accetta`, { timeout: 60000 });
     await B.page.waitForSelector(`${ALICE} .file-card:has-text("foto.txt"):has-text("Ricevuto")`);
-    // "Da cancellare" e' tolto solo dall'archivio: nella finestra si vede ancora
-    await A.page.waitForFunction(() => ![...document.querySelectorAll('.msg.out')].some((m) => !/Da cancellare/.test(m.textContent) && /attesa|…/.test(m.querySelector('.tick')?.textContent || '')));
+    check((await B.page.locator('text=segreta.txt').count()) === 0 && (await B.page.locator(`${ALICE} .msg.deleted`).count()) === 0, 'bob sa dei messaggi cancellati prima di partire');
+    await A.page.waitForFunction(() => ![...document.querySelectorAll('.msg.out')].some((m) => /attesa|…/.test(m.querySelector('.tick')?.textContent || '')));
     const left = await A.page.evaluate(async () => {
       const db = await new Promise((r) => (indexedDB.open('trillo-alice').onsuccess = (e) => r(e.target.result)));
       return new Promise((r) => (db.transaction('kv').objectStore('kv').get('outbox').onsuccess = (e) => r(e.target.result)));

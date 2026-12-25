@@ -35,17 +35,36 @@ export class LocalStore {
   async addMessage(msg) {
     // Restituisce false se il messaggio c'era gia' (protezione da duplicati/replay)
     const store = this.tx('messages', 'readwrite');
-    const exists = await req(store.getKey(msg.id));
-    if (exists) return false;
+    const old = await req(store.get(msg.id));
+    // "early": cancellazione arrivata prima del messaggio. Vale solo se l'ha mandata il suo autore.
+    if (old && !(old.early && (old.early.peer !== msg.peer || old.early.by !== (msg.from || msg.peer)))) return false;
     await req(store.put(msg));
     return true;
   }
-  // Solo se c'e' ancora: un aggiornamento in ritardo non deve far ricomparire un messaggio cancellato.
+  // Restituisce false se nel frattempo il messaggio e' stato cancellato (o non c'e' piu'): chi ne tiene
+  // ancora una copia in memoria (invio, trasferimento, reazione) non deve riscriverlo.
   async updateMessage(msg) {
-    const store = this.tx('messages', 'readwrite');
-    if (!(await req(store.getKey(msg.id)))) return false;
-    await req(store.put(msg));
-    return true;
+    return !!(await this.replaceMessage(msg.id, (cur) => (!cur || cur.deleted ? null : { msg })));
+  }
+  // Legge e sostituisce un messaggio in un'unica transazione. decide(attuale) restituisce
+  // null (non toccare) oppure { msg, kv: [chiave, valore] }, con kv salvato insieme.
+  async replaceMessage(id, decide) {
+    const t = this.db.transaction(['messages', 'kv'], 'readwrite');
+    const done = new Promise((res, rej) => {
+      t.oncomplete = () => res();
+      t.onerror = t.onabort = () => rej(t.error);
+    });
+    const next = decide(await req(t.objectStore('messages').get(id)));
+    if (next) {
+      t.objectStore('messages').put(next.msg);
+      if (next.kv) t.objectStore('kv').put(next.kv[1], next.kv[0]);
+    }
+    await done;
+    return next ? next.msg : null;
+  }
+  // tutti i valori con chiave che inizia per prefix
+  list(prefix) {
+    return req(this.tx('kv').getAll(IDBKeyRange.bound(prefix, prefix + '\uffff')));
   }
   getMessage(id) {
     return req(this.tx('messages').get(id));
@@ -119,6 +138,7 @@ export function searchableText(m) {
 }
 
 function matches(m, terms, kind) {
+  if (m.deleted) return false;
   if (kind === 'text' && m.type !== 'text') return false;
   if (kind === 'file' && m.type !== 'file' && m.type !== 'voice') return false;
   if (kind === 'link' && !(m.type === 'text' && /https?:\/\//.test(m.text || ''))) return false;

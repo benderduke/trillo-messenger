@@ -56,6 +56,7 @@ const S = {
   bg: false, // app in background sul telefono: niente P2P, si passa dal server
   reconnTimer: null,
   pingTimer: null,
+  held: null, // messaggi nuovi da annunciare a fine consegna (vedi holdNews)
   pendingHash: null, // "#chat=utente" o "#meet" da gestire dopo il primo collegamento
 };
 const me = () => S.session.username;
@@ -460,6 +461,7 @@ async function onServer(m) {
       S.initialSync = true;
       saveSnapshot();
       renderContacts();
+      flushDeletes().catch((e) => console.warn('cancellazioni', e));
       if (S.invite) processInvite();
       setupPush();
       handlePendingHash();
@@ -503,15 +505,18 @@ async function onServer(m) {
     }
     case 'relay-batch': {
       const ids = [];
-      for (const it of m.items) {
-        ids.push(it.id);
-        if (it.gid) await onGroupIncoming(it).catch((e) => console.warn(e));
-        else await onIncoming(it.from, it.data, 'relay').catch((e) => console.warn(e));
-      }
+      await holdNews(async () => {
+        for (const it of m.items) {
+          ids.push(it.id);
+          if (it.gid) await onGroupIncoming(it).catch((e) => console.warn(e));
+          else await onIncoming(it.from, it.data, 'relay').catch((e) => console.warn(e));
+        }
+      });
       wsSend({ t: 'relay-ack', ids });
       break;
     }
     case 'relay-stored': {
+      if (await S.store.get('del:' + m.id)) return S.store.del('del:' + m.id);
       leaveOutbox(m.id);
       const msg = await S.store.getMessage(m.id);
       if (msg && UNSENT.includes(msg.status)) setStatus(msg, 'queued');
@@ -519,11 +524,17 @@ async function onServer(m) {
     }
     case 'group':
       await onGroupState(m.group);
+      flushDeletes().catch((e) => console.warn('cancellazioni', e)); // forse aspettavano la chiave
       break;
     case 'group-removed':
       await onGroupRemoved(m.gid, m.closed);
       break;
     case 'group-stored': {
+      if (await S.store.get('del:' + m.id)) {
+        // qualcuno ha la coda piena: si riprova al prossimo collegamento
+        if (!m.full) await S.store.del('del:' + m.id);
+        break;
+      }
       leaveOutbox(m.id);
       const msg = await S.store.getMessage(m.id);
       if (msg && UNSENT.includes(msg.status)) setStatus(msg, 'sent');
@@ -1172,6 +1183,9 @@ async function onIncoming(from, sealed, via, link) {
     case 'react':
       await applyReaction(from, from, p);
       break;
+    case 'del':
+      await applyDelete(f, from, p);
+      break;
     case 'meet-invite': {
       if (!validMeetUrl(p.url)) return;
       const msg = { id: p.id, peer: from, dir: 'in', ts: p.ts, type: 'meet', url: p.url };
@@ -1182,7 +1196,24 @@ async function onIncoming(from, sealed, via, link) {
   }
 }
 
+// Durante la consegna della coda i messaggi si annunciano (suono, avviso, finestra) solo
+// alla fine: quelli che il mittente ha gia' cancellato non devono comparire nemmeno un attimo.
+async function holdNews(deliver) {
+  if (S.held) return deliver();
+  const held = (S.held = []);
+  try {
+    await deliver();
+  } finally {
+    S.held = null;
+    for (const [f, msg] of held) {
+      const now = await S.store.getMessage(msg.id);
+      if (now && !now.deleted) await onNewIncoming(f, now);
+    }
+  }
+}
+
 async function onNewIncoming(f, msg) {
+  if (S.held) return S.held.push([f, msg]);
   const chat = S.chats.get(f.profile.username);
   const wide = matchMedia('(min-width: 721px)').matches;
   if (!chat && wide) openChat(f, { background: true });
@@ -1206,7 +1237,7 @@ async function onNewIncoming(f, msg) {
   if (f.isGroup) preview = `${msg.fromName || msg.from}: ${preview}`;
   if (msg.type === 'meet') sounds.play('ring');
   if (!focusedHere) {
-    if (document.hidden) notify(f.profile.displayName, preview, f);
+    if (document.hidden) f.note = { id: msg.id, n: notify(f.profile.displayName, preview, f) };
     else if (!c || !wide) toast(f.profile.displayName, preview, () => openChat(f));
   }
 }
@@ -1379,7 +1410,11 @@ function offerWaitingFiles(f) {
       if (!msg || msg.peer !== f.profile.username || msg.type !== 'file' || msg.status !== 'waiting') continue;
       msg.transfer = crypto.getRandomValues(new Uint32Array(1))[0];
       f.outgoing.set(id, { msgId: id, transfer: msg.transfer, file: msg.blob });
-      await setStatus(msg, 'offered');
+      if (!(await setStatus(msg, 'offered'))) {
+        f.outgoing.delete(id); // cancellato nel frattempo
+        leaveOutbox(id);
+        continue;
+      }
       const offer = { k: 'file-offer', id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, transfer: msg.transfer };
       if (await sendPayload(f, offer, { p2pOnly: true })) leaveOutbox(id);
       else {
@@ -1394,13 +1429,14 @@ function offerWaitingFiles(f) {
 // Ogni dispositivo dell'amico puo' accettare il file: lo mandiamo a chi l'ha chiesto.
 async function sendFileData(f, out, link) {
   const msg = await S.store.getMessage(out.msgId);
-  if (!msg) return;
+  if (!msg || msg.deleted) return;
   out.link = link;
   out.settled = false;
   if (msg.status !== 'done') await setStatus(msg, 'sending');
   let last = 0;
   try {
     await link.sendFile(out.transfer, out.file, (p) => {
+      if (out.cancelled) return false;
       if (p - last > 0.01 || p === 1) {
         last = p;
         S.progress.set(msg.id, p);
@@ -1419,7 +1455,7 @@ async function sendFileData(f, out, link) {
 async function acceptFile(f, msg) {
   if (!isDirect(f)) return setStatus(msg, 'failed');
   f.incoming.set(msg.transfer, { msgId: msg.id, size: msg.size, chunks: [], received: 0, last: 0 });
-  await setStatus(msg, 'receiving');
+  if (!(await setStatus(msg, 'receiving'))) return f.incoming.delete(msg.transfer);
   await sendPayload(f, { k: 'file-accept', id: msg.id }, { p2pOnly: true });
 }
 
@@ -1444,10 +1480,9 @@ async function onChunk(f, { transfer, data }, link) {
     f.incoming.delete(transfer);
     S.progress.delete(t.msgId);
     const msg = await S.store.getMessage(t.msgId);
+    if (!msg || msg.deleted) return;
     msg.blob = new Blob(t.chunks, { type: msg.mime });
-    msg.status = 'done';
-    await S.store.updateMessage(msg);
-    refreshMessage(msg);
+    if (!(await setStatus(msg, 'done'))) return;
     sounds.play('message');
   }
 }
@@ -1544,6 +1579,7 @@ function openChat(f, { background = false } = {}) {
     else if (act === 'info') (f.isGroup ? showGroupInfo(f) : showFriendInfo(f));
     else if (act === 'search') openSearch({ peer: f.profile.username });
     else if (act === 'react') showReactionPicker(chat, b);
+    else if (act === 'delete') askDelete(chat, b.dataset.id);
     else if (act === 'meet') createMeeting(f);
   });
 
@@ -1679,9 +1715,14 @@ function buildMessage(chat, msg) {
   if (msg.type === 'call') return h('div', { class: 'msg system', dataset: { id: msg.id }, text: `${msg.text} · ${fmtTime(msg.ts)}` });
   const out = msg.dir === 'out';
   const name = out ? S.me?.displayName || 'Tu' : f.isGroup ? memberName(f, msg.from, msg.fromName) : f.profile.displayName;
+  const delBtn = h('button', { type: 'button', class: 'del-btn', title: 'Elimina', 'aria-label': 'Elimina', text: '🗑', dataset: { act: 'delete', id: msg.id } });
+  if (msg.deleted) {
+    const text = !out ? '🚫 Messaggio eliminato da chi l\'ha scritto' : msg.unsent ? '🚫 Hai eliminato questo messaggio · 🕓 per gli altri sparirà quando torna il server' : '🚫 Hai eliminato questo messaggio';
+    return h('div', { class: `msg ${out ? 'out' : 'in'} deleted`, dataset: { id: msg.id } }, h('div', { class: 'who' }, out ? 'Tu:' : `${name}:`, h('span', { class: 'time', text: fmtTime(msg.ts) }), delBtn), h('div', { class: 'body', text }));
+  }
   const tick = out && (msg.type !== 'file' || f.isGroup) ? h('span', { class: 'tick', text: (f.isGroup ? GROUP_TICKS : TICKS)[msg.status] || '' }) : null;
   const reactBtn = msg.type !== 'nudge' ? h('button', { type: 'button', class: 'react-btn', title: 'Reazione', text: '☺', dataset: { act: 'react', id: msg.id } }) : null;
-  const who = h('div', { class: 'who' }, out ? 'Tu:' : `${name} dice:`, h('span', { class: 'time', text: fmtTime(msg.ts) }), tick, reactBtn);
+  const who = h('div', { class: 'who' }, out ? 'Tu:' : `${name} dice:`, h('span', { class: 'time', text: fmtTime(msg.ts) }), tick, reactBtn, delBtn);
   const body = h('div', { class: 'body' });
   const wrap = h('div', { class: `msg ${out ? 'out' : 'in'} ${msg.type}`, dataset: { id: msg.id } }, who, body);
   const reactions = Object.entries(msg.reactions || {}).filter(([, who]) => who.length);
@@ -1764,10 +1805,14 @@ function appendMessage(chat, msg, scroll = true) {
 }
 
 function refreshMessage(msg) {
-  const chat = S.chats.get(msg.peer);
+  const chat = S.chats.get(msg.peer || msg.gone);
   if (!chat) return;
   const old = $(`.messages [data-id="${CSS.escape(msg.id)}"]`, chat.el);
-  if (old) old.replaceWith(buildMessage(chat, msg));
+  if (!old) return;
+  if (msg.deleted)
+    for (const el of old.querySelectorAll('[src^="blob:"], [href^="blob:"]')) URL.revokeObjectURL(el.src || el.href);
+  if (msg.peer) old.replaceWith(buildMessage(chat, msg));
+  else old.remove();
 }
 
 function refreshProgress(msgId) {
@@ -2236,6 +2281,7 @@ async function onGroupIncoming(it) {
     const blob = C.b64ToBlob(p.data, p.mime || 'application/octet-stream');
     msg = { ...base, type: 'file', name: String(p.name).slice(0, 200), size: blob.size, mime: blob.type, status: 'done', blob };
   } else if (p.k === 'react') return applyReaction(g.profile.username, it.from, p);
+  else if (p.k === 'del') return applyDelete(g, it.from, p);
   else return;
   if (await S.store.addMessage(msg)) onNewIncoming(g, msg);
 }
@@ -2257,7 +2303,9 @@ async function retryPending(gid) {
   if (!ready.length) return;
   // quelle troppo vecchie (epoca non piu' disponibile) le lasciamo scadere
   await S.store.set('gpending', list.filter((it) => !ready.includes(it)));
-  for (const it of ready.sort((a, b) => a.ts - b.ts)) await onGroupIncoming(it).catch((e) => console.warn(e));
+  await holdNews(async () => {
+    for (const it of ready.sort((a, b) => a.ts - b.ts)) await onGroupIncoming(it).catch((e) => console.warn(e));
+  });
 }
 
 function updateGroupHeader(g, chat) {
@@ -2429,7 +2477,7 @@ function showReactionPicker(chat, btn) {
 
 async function toggleReaction(chat, id, emoji) {
   const msg = await S.store.getMessage(id);
-  if (!msg || msg.peer !== chat.f.profile.username) return;
+  if (!msg || msg.deleted || msg.peer !== chat.f.profile.username) return;
   if (!S.online && (chat.f.isGroup || !isDirect(chat.f))) return toast('Senza server', 'Le reazioni si possono mettere solo quando il server risponde.');
   const on = !(msg.reactions?.[emoji] || []).includes(me());
   await setReaction(msg, me(), emoji, on);
@@ -2445,7 +2493,7 @@ async function applyReaction(peer, from, p) {
   if (!REACTIONS.includes(p.emoji) || typeof p.ref !== 'string') return;
   const msg = await S.store.getMessage(p.ref);
   // solo messaggi della stessa conversazione: niente reazioni "trasversali"
-  if (!msg || msg.peer !== peer) return;
+  if (!msg || msg.deleted || msg.peer !== peer) return;
   await setReaction(msg, from, p.emoji, !!p.on);
 }
 
@@ -2455,7 +2503,127 @@ async function setReaction(msg, user, emoji, on) {
   on ? list.add(user) : list.delete(user);
   r[emoji] = [...list];
   if (!r[emoji].length) delete r[emoji];
-  await S.store.updateMessage(msg);
+  if (await S.store.updateMessage(msg)) refreshMessage(msg);
+}
+
+// ======================================================================= cancellazione
+// Chi ha scritto un messaggio o un file puo' eliminarlo per tutti; chi l'ha ricevuto solo
+// dalla propria chat, su questo dispositivo. Il contenuto sparisce davvero dall'archivio:
+// al suo posto resta un segnaposto con l'id, cosi' un doppione non lo fa ricomparire.
+//   visibile:  { id, peer, ts, dir, from, fromName, type: 'deleted', deleted: true }
+//   nascosto:  { id, deleted: true }  (senza "peer" non compare ne' in chat ne' in ricerca)
+// La richiesta per gli altri e' un messaggio cifrato { k: 'del', id, ref }. Resta in kv
+// "del:<id>" finche' il server non conferma di averla in coda: vale anche senza server.
+const visibleTombstone = ({ id, peer, ts, dir, from, fromName }) => ({ id, peer, ts, dir, from, fromName, type: 'deleted', deleted: true });
+// mai uscito da qui: nessuno da avvisare
+const neverSent = (msg) => msg.status === 'waiting' && !msg.tried;
+
+async function askDelete(chat, id) {
+  const msg = await S.store.getMessage(id);
+  if (!msg || msg.peer !== chat.f.profile.username) return;
+  const mine = msg.dir === 'out' && !msg.deleted;
+  const what = msg.type === 'file' ? 'questo file' : 'questo messaggio';
+  // finche' il file e' in viaggio "solo per me" non avrebbe senso: lo spediamo noi
+  const busy = msg.type === 'file' && !chat.f.isGroup && (msg.status === 'offered' || msg.status === 'sending');
+  let text = `Vuoi eliminare ${what}? Sparisce solo dalla tua chat, su questo dispositivo.`;
+  if (msg.deleted) text = 'Vuoi togliere questa riga dalla tua chat?';
+  else if (mine && neverSent(msg)) text = `Vuoi eliminare ${what}? Non è ancora partito e non verrà spedito.`;
+  else if (mine) text = `Vuoi eliminare ${what}? Chi ha già salvato un file o copiato un testo ne conserva la copia.`;
+  modal(msg.type === 'file' ? 'Elimina file' : 'Elimina messaggio', (body, close) => {
+    const button = (label, forAll) =>
+      h('button', {
+        class: 'btn danger',
+        type: 'button',
+        text: label,
+        onclick: () => {
+          close();
+          deleteMessage(chat.f, id, forAll).catch((e) => toast('Elimina', e.message));
+        },
+      });
+    const choices = !mine ? [button('Elimina', false)] : neverSent(msg) ? [button('Elimina', true)] : [!busy && button('Elimina solo per me', false), button('Elimina per tutti', true)];
+    body.append(h('p', { text }), h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', text: 'Annulla', onclick: close }), choices));
+  });
+}
+
+async function deleteMessage(f, id, forAll) {
+  const peer = f.profile.username;
+  let old = null;
+  let req = null;
+  const now = await S.store.replaceMessage(id, (cur) => {
+    if (!cur || cur.peer !== peer) return null;
+    old = cur;
+    if (!forAll || cur.dir !== 'out' || cur.deleted || neverSent(cur)) return { msg: { id, deleted: true } };
+    req = { id: C.randomId(), ref: id, peer };
+    return { msg: { ...visibleTombstone(cur), unsent: true }, kv: ['del:' + req.id, req] };
+  });
+  if (!now) return;
+  refreshMessage(now.peer ? now : { ...now, gone: peer });
+  if (old.type === 'file' && !f.isGroup && !old.deleted) {
+    if (old.dir === 'in' && old.status === 'offered') sendPayload(f, { k: 'file-reject', id }, { p2pOnly: true });
+    dropTransfer(f, id);
+  }
+  if (req) await sendDelete(req);
+}
+
+// Ferma l'invio o la ricezione in corso di un file cancellato.
+function dropTransfer(f, msgId) {
+  const out = f.outgoing.get(msgId);
+  if (out) {
+    out.cancelled = out.settled = true;
+    f.outgoing.delete(msgId);
+  }
+  for (const [transfer, t] of f.incoming) if (t.msgId === msgId) f.incoming.delete(transfer);
+  S.progress.delete(msgId);
+}
+
+// In diretta a chi e' collegato e comunque nella coda del server, che la tiene per gli
+// altri dispositivi. Ripeterla non fa danni.
+async function sendDelete(req) {
+  const isGroup = req.peer.startsWith('g:');
+  const f = isGroup ? groupByPeer(req.peer) : S.friends.get(req.peer);
+  if (!f) {
+    if (S.initialSync) await S.store.del('del:' + req.id); // amicizia o gruppo che non c'e' piu'
+    return;
+  }
+  const payload = { k: 'del', id: req.id, ref: req.ref };
+  let sent;
+  if (isGroup) {
+    const epoch = f.view.epoch;
+    const key = f.keys.get(epoch);
+    if (!key) return;
+    sent = wsSend({ t: 'group-relay', gid: f.gid, id: req.id, data: await C.sealGroup(key, f.gid, epoch, me(), payload) });
+  } else {
+    const data = await sealFor(f, payload, `${me()}>${req.peer}`);
+    const links = openLinks(f);
+    for (const l of links) sendWire(l, data);
+    sent = wsSend({ t: 'relay', to: req.peer, id: req.id, data }) || links.length > 0;
+  }
+  if (!sent) return;
+  const msg = await S.store.replaceMessage(req.ref, (cur) => {
+    if (!cur || !cur.unsent) return null;
+    const { unsent, ...rest } = cur;
+    return { msg: rest };
+  });
+  if (msg) refreshMessage(msg);
+}
+
+async function flushDeletes() {
+  for (const req of await S.store.list('del:')) await sendDelete(req);
+}
+
+async function applyDelete(f, from, p) {
+  if (typeof p.ref !== 'string' || !p.ref || p.ref.length > 64) return;
+  const peer = f.profile.username;
+  const msg = await S.store.replaceMessage(p.ref, (cur) => {
+    // arrivata prima del messaggio: ricordiamo di scartarlo
+    if (!cur) return { msg: { id: p.ref, deleted: true, early: { peer, by: from } } };
+    // solo l'autore, e solo nella stessa conversazione
+    if (cur.deleted || cur.dir !== 'in' || cur.peer !== peer || (cur.from || cur.peer) !== from) return null;
+    return { msg: visibleTombstone(cur) };
+  });
+  if (!msg || !msg.peer) return;
+  if (!f.isGroup) dropTransfer(f, msg.id);
+  if (f.note && f.note.id === msg.id && f.note.n) f.note.n.close();
   refreshMessage(msg);
 }
 
@@ -2781,6 +2949,7 @@ function notify(title, body, f) {
       openChat(f);
       n.close();
     };
+    return n;
   } catch {}
 }
 
