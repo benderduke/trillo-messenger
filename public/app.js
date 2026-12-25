@@ -48,6 +48,10 @@ const S = {
   stopped: false,
   invite: null,
   initialSync: false,
+  online: false, // collegati al server in questo momento
+  outbox: [], // id dei messaggi in uscita non ancora confermati (vedi "coda in uscita")
+  canSend: false, // server collegato e coda in uscita smaltita
+  config: false, // api/config letta (server ICE)
   pushOn: false, // notifiche push attive su questo dispositivo
   bg: false, // app in background sul telefono: niente P2P, si passa dal server
   reconnTimer: null,
@@ -83,10 +87,7 @@ async function boot() {
     else if (S.invite && !S.session) $('#invite-banner').hidden = false;
   });
   setupTabGuard();
-  fetch(BASE + 'api/config')
-    .then((r) => r.json())
-    .then((c) => c.iceServers && (S.iceServers = c.iceServers))
-    .catch(() => {});
+  loadConfig();
   setupAuthUI();
   setupMainUI();
   const last = localStorage.getItem('trillo.lastUser');
@@ -104,6 +105,14 @@ async function boot() {
     }
   }
   showAuth();
+}
+
+async function loadConfig() {
+  try {
+    const c = await getJson(BASE + 'api/config', {}, 5000);
+    if (c.iceServers) S.iceServers = c.iceServers;
+    S.config = true;
+  } catch {}
 }
 
 function parseInvite() {
@@ -182,12 +191,19 @@ function setupAuthUI() {
   });
 }
 
-async function api(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+// Richiesta al server con un tempo massimo: se il Raspberry e' spento la connessione
+// puo' restare appesa per minuti. 502-504 = nginx risponde ma Trillo e' fermo.
+async function getJson(path, opts = {}, ms = 15000) {
+  let r;
+  try {
+    r = await fetch(path, { ...opts, signal: AbortSignal.timeout(ms) });
+  } catch {}
+  if (!r || (r.status >= 502 && r.status <= 504)) throw new Error('Il server non risponde: per accedere o registrarsi serve il collegamento. Riprova tra poco.');
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || 'Errore del server');
   return data;
 }
+const api = (path, body, ms) => getJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, ms);
 
 async function register(username, displayName, password) {
   const identity = await C.generateIdentity();
@@ -205,7 +221,7 @@ async function register(username, displayName, password) {
 }
 
 async function login(username, password) {
-  const pre = await fetch(BASE + 'api/prelogin?username=' + encodeURIComponent(username)).then((r) => r.json());
+  const pre = await getJson(BASE + 'api/prelogin?username=' + encodeURIComponent(username));
   const authKey = await C.deriveAuthKey(password, pre.authSalt);
   const res = await api(BASE + 'api/login', { username, authKey });
   let unwrapped;
@@ -252,10 +268,15 @@ function showAuth(message) {
 }
 
 async function logout(wipe) {
-  await stopPush();
+  if (!S.online) {
+    const ok = await confirmBox('Il server non risponde: se esci adesso non potrai rientrare, né leggere le chat, finché non torna raggiungibile. Uscire lo stesso?');
+    if (!ok) return;
+  }
+  await Promise.race([stopPush(), new Promise((r) => setTimeout(r, 5000))]);
   S.stopped = true;
+  clearTimeout(snapTimer);
   try {
-    await api(BASE + 'api/logout', { token: S.session.token });
+    await api(BASE + 'api/logout', { token: S.session.token }, 5000);
   } catch {}
   try {
     S.ws && S.ws.close();
@@ -266,7 +287,10 @@ async function logout(wipe) {
   if (wipe) {
     S.store.db.close();
     await LocalStore.destroy(u);
-  } else await S.store.del('session');
+  } else {
+    await S.store.del('session');
+    await S.store.del('snapshot');
+  }
   localStorage.removeItem('trillo.lastUser');
   location.reload();
 }
@@ -276,16 +300,73 @@ function startApp() {
   S.stopped = false;
   $('#auth').hidden = true;
   $('#main').hidden = false;
+  // prima quello che c'e' sul dispositivo, poi (in coda) quello che dice il server
+  S.serverQueue = S.serverQueue.then(loadSnapshot).catch((e) => console.warn('copia locale', e));
   connect();
 }
 
+// ---------------------------------------------------------------- avvio senza server
+// L'ultimo stato ricevuto dal server (profilo, amici, gruppi) resta anche in IndexedDB:
+// all'avvio lo si carica subito, cosi' lista, chiavi e cronologia ci sono anche se il
+// server non risponde. Appena arriva lo "state" vero, vale quello.
+let snapTimer = null;
+const SNAPSHOT_ON = new Set(['self', 'presence', 'friend-added', 'friend-removed', 'pq-ct', 'group', 'group-removed']);
+
+async function loadSnapshot() {
+  S.outbox = (await S.store.get('outbox')) || [];
+  await parkOutbox();
+  const snap = await S.store.get('snapshot');
+  if (snap && !S.initialSync) {
+    setMe(snap.me);
+    for (const p of snap.friends) await upsertFriend({ ...p, online: false, bg: false, status: 'offline' }, { quiet: true });
+    // rekey: solo su richiesta attuale del server
+    for (const v of snap.groups) await onGroupState({ ...v, rekey: false });
+  }
+  renderContacts();
+  handlePendingHash();
+}
+
+async function saveSnapshot() {
+  clearTimeout(snapTimer);
+  snapTimer = null;
+  if (!S.initialSync || S.stopped) return;
+  await S.store
+    .set('snapshot', { me: S.me, friends: [...S.friends.values()].map((f) => f.profile), groups: [...S.groups.values()].map((g) => g.view) })
+    .catch((e) => console.warn('copia locale', e));
+}
+function snapshotSoon() {
+  if (!snapTimer) snapTimer = setTimeout(saveSnapshot, 1000);
+}
+
+// Sessione non piu' valida: via dalla memoria amici, chiavi e finestre, che potrebbero
+// restare a un altro utente che accede da qui.
+function resetMemory() {
+  clearTimeout(snapTimer);
+  snapTimer = null;
+  for (const f of S.friends.values()) closeLinks(f);
+  for (const chat of [...S.chats.values()]) closeChat(chat);
+  S.friends.clear();
+  S.groups.clear();
+  S.me = null;
+  S.selfKey = null;
+  S.initialSync = false;
+  S.canSend = false;
+  S.outbox = []; // resta in IndexedDB: riparte al prossimo accesso
+}
+
+const CONNECT_TIMEOUT = 10000;
 function connect() {
   if (S.stopped) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = (S.ws = new WebSocket(`${proto}://${location.host}${BASE}ws?token=${encodeURIComponent(S.session.token)}`));
+  // server spento: il tentativo puo' restare appeso per minuti, meglio ricominciare
+  const giveUp = setTimeout(() => ws.close(), CONNECT_TIMEOUT);
+  if (!S.online) offlineSoon();
   ws.onopen = () => {
+    clearTimeout(giveUp);
     S.wsBackoff = 1000;
     setConn(true);
+    if (!S.config) S.serverQueue = S.serverQueue.then(loadConfig);
     reportVisibility();
   };
   ws.onmessage = (e) => {
@@ -298,8 +379,10 @@ function connect() {
     S.serverQueue = S.serverQueue.then(() => onServer(m)).catch((err) => console.error('server msg', m.t, err));
   };
   ws.onclose = () => {
+    clearTimeout(giveUp);
+    if (S.ws !== ws) return; // gia' sostituito da un collegamento nuovo
     setConn(false);
-    if (S.ws !== ws || S.stopped) return;
+    if (S.stopped) return;
     clearTimeout(S.reconnTimer);
     S.reconnTimer = setTimeout(connect, S.wsBackoff);
     S.wsBackoff = Math.min(S.wsBackoff * 2, 30000);
@@ -331,6 +414,21 @@ function setConn(ok) {
   const d = $('#conn-dot');
   d.className = 'conn-dot ' + (ok ? 'ok' : 'bad');
   d.title = ok ? 'Connesso al server' : 'Disconnesso, riprovo...';
+  if (!ok && S.online) S.serverQueue = S.serverQueue.then(parkOutbox).catch((e) => console.warn('coda in uscita', e));
+  S.online = ok;
+  if (!ok) S.canSend = false;
+  if (ok) {
+    clearTimeout(offlineTimer);
+    offlineTimer = null;
+    $('#offline-banner').hidden = true;
+  } else offlineSoon();
+  for (const c of S.chats.values()) updateChatHeader(c.f);
+}
+
+// L'avviso compare solo se il server manca da qualche secondo, non a ogni breve interruzione.
+let offlineTimer = null;
+function offlineSoon() {
+  if (!offlineTimer) offlineTimer = setTimeout(() => ($('#offline-banner').hidden = S.stopped), 3000);
 }
 
 async function onServer(m) {
@@ -339,10 +437,13 @@ async function onServer(m) {
     S.reqs.delete(m.reqId);
     return;
   }
+  if (SNAPSHOT_ON.has(m.t)) snapshotSoon();
   switch (m.t) {
     case 'auth-failed':
       S.stopped = true;
+      resetMemory();
       await S.store.del('session');
+      await S.store.del('snapshot');
       localStorage.removeItem('trillo.lastUser');
       showAuth('Sessione scaduta, accedi di nuovo.');
       break;
@@ -357,10 +458,12 @@ async function onServer(m) {
       for (const gid of [...S.groups.keys()]) if (!gids.has(gid)) await onGroupRemoved(gid, false);
       for (const v of m.groups || []) await onGroupState(v);
       S.initialSync = true;
+      saveSnapshot();
       renderContacts();
       if (S.invite) processInvite();
       setupPush();
       handlePendingHash();
+      await flushOutbox();
       break;
     }
     case 'pong':
@@ -409,8 +512,9 @@ async function onServer(m) {
       break;
     }
     case 'relay-stored': {
+      leaveOutbox(m.id);
       const msg = await S.store.getMessage(m.id);
-      if (msg && msg.status === 'sending') setStatus(msg, 'queued');
+      if (msg && UNSENT.includes(msg.status)) setStatus(msg, 'queued');
       break;
     }
     case 'group':
@@ -420,14 +524,16 @@ async function onServer(m) {
       await onGroupRemoved(m.gid, m.closed);
       break;
     case 'group-stored': {
+      leaveOutbox(m.id);
       const msg = await S.store.getMessage(m.id);
-      if (msg && msg.status === 'sending') setStatus(msg, 'sent');
+      if (msg && UNSENT.includes(msg.status)) setStatus(msg, 'sent');
       if (m.full) toast('Gruppo', `${m.full} membri hanno la coda piena: non riceveranno questo messaggio`);
       break;
     }
     case 'relay-rejected': {
+      leaveOutbox(m.id);
       const msg = await S.store.getMessage(m.id);
-      if (msg && msg.status === 'sending') setStatus(msg, 'failed');
+      if (msg && UNSENT.includes(msg.status)) setStatus(msg, 'failed');
       break;
     }
   }
@@ -458,8 +564,12 @@ function setupMainUI() {
     const v = $(field === 'psm' ? '#me-psm' : '#me-name').value.trim();
     if (field === 'displayName' && !v) return setMe(S.me);
     if (S.me && S.me[field] !== v) {
+      if (!wsSend({ t: 'presence', [field]: v })) {
+        toast('Senza server', 'Nome e messaggio personale si possono cambiare solo quando il server risponde.');
+        return setMe(S.me);
+      }
       S.me[field] = v;
-      wsSend({ t: 'presence', [field]: v });
+      snapshotSoon();
     }
   };
   for (const [id, field] of [['#me-name', 'displayName'], ['#me-psm', 'psm']]) {
@@ -509,10 +619,11 @@ function setupMainUI() {
 
 function showMenu() {
   modal('Il mio account', async (body, close) => {
-    const fp = await C.fingerprint(S.me.publicKey);
+    // S.me manca solo se il server non ha mai risposto e non c'e' ancora una copia locale
+    const fp = S.me && (await C.fingerprint(S.me.publicKey));
     body.append(
-      h('p', {}, 'Sei connesso come ', h('b', { text: S.me.displayName }), ` (@${S.me.username}).`),
-      h('p', { class: 'hint', text: 'Impronta della tua chiave pubblica: ' + fp }),
+      h('p', {}, S.online ? 'Sei connesso come ' : 'Senza server. Il tuo account è ', h('b', { text: S.me ? S.me.displayName : me() }), ` (@${me()}).`),
+      fp ? h('p', { class: 'hint', text: 'Impronta della tua chiave pubblica: ' + fp }) : '',
       h('p', {
         class: 'hint',
         text: S.session.pqSeed
@@ -674,6 +785,10 @@ function renderContacts() {
   const q = $('#search').value.trim().toLowerCase();
   box.textContent = '';
   const all = [...S.friends.values()].sort((a, b) => a.profile.displayName.localeCompare(b.profile.displayName));
+  if (!all.length && !S.groups.size && !S.me) {
+    box.append(h('div', { class: 'empty', text: 'La lista degli amici arriva appena il server risponde.' }));
+    return;
+  }
   if (!all.length && !S.groups.size) {
     box.append(h('div', { class: 'empty' }, 'Non hai ancora amici.', h('br'), 'Clicca su “➕ Amico” per creare un link d\'invito e mandalo a chi vuoi.'));
     updateTitle();
@@ -793,6 +908,7 @@ async function processInvite() {
               const res = await request({ t: 'invite-accept', token: inv.token });
               if (res.error) throw new Error(res.error);
               await upsertFriend(res.friend, { quiet: true });
+              snapshotSoon();
               const f = S.friends.get(res.friend.username);
               await checkPin(f, true);
               renderContacts();
@@ -836,6 +952,7 @@ function createLink(f, device) {
   link.addEventListener('open', () => {
     f.retries.delete(device);
     updateChatHeader(f);
+    offerWaitingFiles(f).catch((e) => console.warn('file in attesa', e));
   });
   link.addEventListener('close', () => {
     // close() e la chiusura del canale possono avvisare entrambi: conta la prima volta
@@ -1022,6 +1139,7 @@ async function onIncoming(from, sealed, via, link) {
     }
     case 'ack':
       for (const id of p.ids || []) {
+        leaveOutbox(id);
         const msg = await S.store.getMessage(id);
         if (msg && msg.dir === 'out' && msg.status !== 'delivered') setStatus(msg, 'delivered');
       }
@@ -1095,8 +1213,9 @@ async function onNewIncoming(f, msg) {
 
 async function setStatus(msg, status) {
   msg.status = status;
-  await S.store.updateMessage(msg);
+  if (!(await S.store.updateMessage(msg))) return false; // cancellato nel frattempo
   refreshMessage(msg);
+  return true;
 }
 
 async function systemMessage(f, text) {
@@ -1104,6 +1223,106 @@ async function systemMessage(f, text) {
   await S.store.addMessage(msg);
   const c = S.chats.get(f.profile.username);
   if (c) appendMessage(c, msg);
+}
+
+// ======================================================================= coda in uscita
+// Un messaggio in uscita resta in S.outbox (e in IndexedDB, kv "outbox") finche' non e'
+// consegnato in P2P o confermato dal server. Nella coda c'e' solo l'id: contenuto e stato
+// stanno nel messaggio, che al momento dell'invio viene riletto e cifrato di nuovo. Se nel
+// frattempo e' stato cancellato, non parte. Rispedire e' innocuo: chi riceve scarta i doppioni.
+// "waiting" = aspetta il server (o, per i file a due, che l'amico sia collegato in diretta).
+const UNSENT = ['sending', 'waiting'];
+const CONFIRM_TIMEOUT = 30000;
+
+function saveOutbox() {
+  return S.store.set('outbox', [...S.outbox]).catch((e) => console.warn('coda in uscita', e));
+}
+function enterOutbox(id) {
+  if (S.outbox.includes(id)) return;
+  S.outbox.push(id);
+  return saveOutbox();
+}
+function leaveOutbox(id) {
+  const i = S.outbox.indexOf(id);
+  if (i < 0) return;
+  S.outbox.splice(i, 1);
+  return saveOutbox();
+}
+
+// Collegamento perso: cio' che il server non ha confermato torna in attesa.
+async function parkOutbox() {
+  for (const id of [...S.outbox]) {
+    const msg = await S.store.getMessage(id);
+    if (!msg || msg.status !== 'sending') continue;
+    msg.tried = true; // forse era gia' partito: chi lo cancella deve avvisare anche l'altro lato
+    await setStatus(msg, 'waiting');
+  }
+}
+
+async function payloadOf(f, msg) {
+  const base = { id: msg.id, ts: msg.ts };
+  if (msg.type === 'text') return { k: 'msg', ...base, text: msg.text };
+  if (msg.type === 'nudge') return { k: 'nudge', ...base };
+  if (msg.type === 'voice') return { k: 'voice', ...base, mime: msg.blob.type, data: await C.blobToB64(msg.blob), duration: msg.duration };
+  if (msg.type === 'file' && f.isGroup) return { k: 'file', ...base, name: msg.name, size: msg.size, mime: msg.mime, data: await C.blobToB64(msg.blob) };
+  throw new Error('tipo non inviabile: ' + msg.type);
+}
+
+// Messaggio appena scritto. Finche' la coda non e' smaltita ci si accoda, cosi' l'ordine resta quello.
+async function deliver(f, msg) {
+  await enterOutbox(msg.id);
+  if (!S.canSend && (f.isGroup || !isDirect(f))) {
+    await setStatus(msg, 'waiting');
+    // la coda puo' essersi svuotata mentre salvavamo lo stato
+    if (S.canSend) S.serverQueue = S.serverQueue.then(flushOutbox).catch((e) => console.warn('coda in uscita', e));
+    return;
+  }
+  await transmit(f, msg);
+}
+
+async function transmit(f, msg) {
+  const obj = await payloadOf(f, msg);
+  const now = await S.store.getMessage(msg.id);
+  if (!now || !UNSENT.includes(now.status)) return leaveOutbox(msg.id); // cancellato nel frattempo
+  const via = f.isGroup ? await sendGroupMessage(f, msg, obj) : await sendPayload(f, obj);
+  if (via === 'p2p') {
+    leaveOutbox(msg.id);
+    await setStatus(msg, 'sent');
+  } else if (via === 'relay') {
+    // nessuna conferma: il collegamento puo' essere morto senza saperlo, lo verifichiamo
+    setTimeout(() => S.canSend && S.outbox.includes(msg.id) && !S.ws.bufferedAmount && wakeConnection(), CONFIRM_TIMEOUT);
+  } else if (!via) await setStatus(msg, 'waiting');
+}
+
+// Il server e' tornato (dopo ogni "state"): parte tutto, nell'ordine in cui e' stato scritto.
+async function flushOutbox() {
+  const done = new Set();
+  let id;
+  while (S.online && (id = S.outbox.find((x) => !done.has(x)))) {
+    done.add(id);
+    const msg = await S.store.getMessage(id);
+    if (!msg || !UNSENT.includes(msg.status)) {
+      leaveOutbox(id);
+      continue;
+    }
+    const f = msg.peer.startsWith('g:') ? groupByPeer(msg.peer) : S.friends.get(msg.peer);
+    if (!f) {
+      // amicizia o gruppo finiti mentre eravamo senza server
+      leaveOutbox(id);
+      await setStatus(msg, 'failed');
+      continue;
+    }
+    if (msg.type === 'file' && !f.isGroup) continue; // parte in diretta: offerWaitingFiles
+    try {
+      if ((await setStatus(msg, 'sending')) === false) leaveOutbox(id);
+      else await transmit(f, msg);
+    } catch (e) {
+      console.warn('invio dalla coda', e);
+      leaveOutbox(id);
+      await setStatus(msg, 'failed');
+    }
+  }
+  S.canSend = S.online;
 }
 
 // ======================================================================= invio
@@ -1117,10 +1336,7 @@ async function sendText(f, text) {
   const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'text', text, status: 'sending' };
   await S.store.addMessage(msg);
   appendMessage(S.chats.get(f.profile.username), msg);
-  if (f.isGroup) return sendGroupMessage(f, msg, { k: 'msg', id: msg.id, ts: msg.ts, text });
-  const via = await sendPayload(f, { k: 'msg', id: msg.id, ts: msg.ts, text });
-  if (via === 'p2p') setStatus(msg, 'sent');
-  else if (!via) setStatus(msg, 'failed');
+  await deliver(f, msg);
 }
 
 async function sendNudge(f) {
@@ -1132,32 +1348,47 @@ async function sendNudge(f) {
   appendMessage(chat, msg);
   shake(chat.el);
   sounds.play('nudge');
-  const via = await sendPayload(f, { k: 'nudge', id: msg.id, ts: msg.ts });
-  setStatus(msg, via === 'p2p' ? 'sent' : via ? msg.status : 'failed');
+  await deliver(f, msg);
 }
 
 async function sendVoice(f, blob, duration) {
   const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'voice', blob, duration, status: 'sending' };
   await S.store.addMessage(msg);
   appendMessage(S.chats.get(f.profile.username), msg);
-  const data = await C.blobToB64(blob);
-  if (f.isGroup) return sendGroupMessage(f, msg, { k: 'voice', id: msg.id, ts: msg.ts, mime: blob.type, data, duration });
-  const via = await sendPayload(f, { k: 'voice', id: msg.id, ts: msg.ts, mime: blob.type, data, duration });
-  if (via === 'p2p') setStatus(msg, 'sent');
-  else if (!via) setStatus(msg, 'failed');
+  await deliver(f, msg);
 }
 
 async function offerFile(f, file) {
   if (f.isGroup) return sendGroupFile(f, file);
-  if (!isDirect(f)) return systemMessage(f, `I file viaggiano solo in diretta: ${f.profile.displayName} deve essere online.`);
   if (file.size > MAX_FILE) return systemMessage(f, `“${file.name}” è troppo grande (massimo 500 MB).`);
   if (!file.size) return;
-  const transfer = crypto.getRandomValues(new Uint32Array(1))[0];
-  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'file', name: file.name, size: file.size, mime: file.type || 'application/octet-stream', transfer, status: 'offered', blob: file };
+  const msg = { id: C.randomId(), peer: f.profile.username, dir: 'out', ts: Date.now(), type: 'file', name: file.name, size: file.size, mime: file.type || 'application/octet-stream', status: 'waiting', blob: file };
   await S.store.addMessage(msg);
   appendMessage(S.chats.get(f.profile.username), msg);
-  f.outgoing.set(msg.id, { msgId: msg.id, transfer, file });
-  await sendPayload(f, { k: 'file-offer', id: msg.id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, transfer }, { p2pOnly: true });
+  await enterOutbox(msg.id);
+  await offerWaitingFiles(f);
+}
+
+// I file a due viaggiano solo in diretta: quelli in attesa partono appena c'e' un collegamento P2P.
+// Una chiamata alla volta, per non offrire due volte lo stesso file.
+function offerWaitingFiles(f) {
+  f.offers = (f.offers || Promise.resolve()).then(async () => {
+    for (const id of [...S.outbox]) {
+      if (!isDirect(f)) return;
+      const msg = await S.store.getMessage(id);
+      if (!msg || msg.peer !== f.profile.username || msg.type !== 'file' || msg.status !== 'waiting') continue;
+      msg.transfer = crypto.getRandomValues(new Uint32Array(1))[0];
+      f.outgoing.set(id, { msgId: id, transfer: msg.transfer, file: msg.blob });
+      await setStatus(msg, 'offered');
+      const offer = { k: 'file-offer', id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, transfer: msg.transfer };
+      if (await sendPayload(f, offer, { p2pOnly: true })) leaveOutbox(id);
+      else {
+        f.outgoing.delete(id);
+        await setStatus(msg, 'waiting');
+      }
+    }
+  }).catch((e) => console.warn('file in attesa', e));
+  return f.offers;
 }
 
 // Ogni dispositivo dell'amico puo' accettare il file: lo mandiamo a chi l'ha chiesto.
@@ -1384,6 +1615,7 @@ function shake(el) {
   setTimeout(() => el.classList.remove('shake'), 800);
 }
 
+const NO_SERVER = '📴 senza server: i messaggi partiranno da soli';
 function updateChatHeader(f) {
   const chat = S.chats.get(f.profile.username);
   if (!chat) return;
@@ -1400,12 +1632,13 @@ function updateChatHeader(f) {
   const direct = isDirect(f);
   const ls = $('.link-state', el);
   ls.textContent = (direct ? '🔒 diretto P2P' : p.online && p.bg ? '🔒 app in background: via server, con notifica' : p.online ? '🔒 via server (cifrato)' : '🔒 offline: messaggi in coda') + (f.key2 ? ' · 🛡️ PQ' : '');
+  if (!direct && !S.online) ls.textContent = NO_SERVER;
   ls.className = 'link-state' + (direct ? ' p2p' : '');
   ls.title = direct
     ? 'Connessione diretta tra i vostri browser, cifrata end-to-end'
     : 'I messaggi sono cifrati end-to-end e il server li conserva solo finché non vengono consegnati';
   if (f.key2) ls.title += '. Cifratura ibrida post-quantistica (P-256 + ML-KEM-768).';
-  $('[data-act=file]', el).disabled = !direct;
+  $('[data-act=file]', el).title = direct ? 'Invia file' : 'Invia file: parte appena siete collegati in diretta';
   // le chiamate partono anche verso chi ha l'app in background: lo facciamo squillare con una notifica
   for (const act of ['video', 'audio']) $(`[data-act=${act}]`, el).disabled = !direct && !(p.online && p.bg);
 }
@@ -1425,8 +1658,8 @@ function clearTyping(f) {
 }
 
 // ----------------------------------------------------------------- rendering messaggi
-const TICKS = { sending: '…', sent: '✓', queued: '🕓 in coda sul server', delivered: '✓✓', failed: '⚠️ non inviato' };
-const GROUP_TICKS = { sending: '…', sent: '✓', failed: '⚠️ non inviato' };
+const TICKS = { waiting: '⏳ in attesa del server', sending: '…', sent: '✓', queued: '🕓 in coda sul server', delivered: '✓✓', failed: '⚠️ non inviato' };
+const GROUP_TICKS = { waiting: '⏳ in attesa del server', sending: '…', sent: '✓', failed: '⚠️ non inviato' };
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB');
 const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -1496,6 +1729,7 @@ function buildFileCard(chat, msg) {
   card.append(meta);
   const actions = h('div', { class: 'factions' });
   const labels = {
+    waiting: f.isGroup ? '' : '⏳ Parte appena siete collegati in diretta',
     offered: out ? 'In attesa che venga accettato...' : 'Vuoi riceverlo?',
     sending: 'Invio in corso...',
     receiving: 'Ricezione in corso...',
@@ -1960,13 +2194,15 @@ async function sendGroupMessage(g, msg, obj) {
   const epoch = g.view.epoch;
   const key = g.keys.get(epoch);
   if (!key) {
+    leaveOutbox(msg.id);
     await setStatus(msg, 'failed');
-    return systemMessage(g, 'La chiave del gruppo non è ancora arrivata: riprova tra poco.');
+    await systemMessage(g, 'La chiave del gruppo non è ancora arrivata: riprova tra poco.');
+    return 'failed';
   }
   const data = await C.sealGroup(key, g.gid, epoch, me(), obj);
   // notify: il server avvisa con una notifica push chi non ha l'app davanti
   const notify = obj.k === 'voice' ? 'voice' : 'msg';
-  if (!wsSend({ t: 'group-relay', gid: g.gid, id: obj.id, data, notify })) await setStatus(msg, 'failed');
+  return wsSend({ t: 'group-relay', gid: g.gid, id: obj.id, data, notify }) && 'relay';
 }
 
 async function sendGroupFile(g, file) {
@@ -1975,8 +2211,7 @@ async function sendGroupFile(g, file) {
   const msg = { id: C.randomId(), peer: g.profile.username, dir: 'out', ts: Date.now(), type: 'file', name: file.name, size: file.size, mime: file.type || 'application/octet-stream', status: 'sending', blob: file };
   await S.store.addMessage(msg);
   appendMessage(S.chats.get(g.profile.username), msg);
-  const data = await C.blobToB64(file);
-  await sendGroupMessage(g, msg, { k: 'file', id: msg.id, ts: msg.ts, name: msg.name, size: msg.size, mime: msg.mime, data });
+  await deliver(g, msg);
 }
 
 async function onGroupIncoming(it) {
@@ -2039,6 +2274,7 @@ function updateGroupHeader(g, chat) {
   const ls = $('.link-state', el);
   const ready = g.keys.has(g.view.epoch);
   ls.textContent = (ready ? '🔒 gruppo cifrato' : '⏳ in attesa della chiave') + (ready && g.pq ? ' · 🛡️ PQ' : '');
+  if (!S.online) ls.textContent = NO_SERVER;
   ls.className = 'link-state';
   ls.title = ready
     ? `Messaggi cifrati end-to-end con la chiave del gruppo (epoca ${g.view.epoch}), che il server non conosce.` + (g.pq ? ' Chiave ricevuta con cifratura ibrida post-quantistica (P-256 + ML-KEM-768).' : '')
@@ -2194,6 +2430,7 @@ function showReactionPicker(chat, btn) {
 async function toggleReaction(chat, id, emoji) {
   const msg = await S.store.getMessage(id);
   if (!msg || msg.peer !== chat.f.profile.username) return;
+  if (!S.online && (chat.f.isGroup || !isDirect(chat.f))) return toast('Senza server', 'Le reazioni si possono mettere solo quando il server risponde.');
   const on = !(msg.reactions?.[emoji] || []).includes(me());
   await setReaction(msg, me(), emoji, on);
   const p = { k: 'react', ref: id, emoji, on, ts: Date.now() };
@@ -2623,10 +2860,12 @@ function wakeConnection() {
 
 function handlePendingHash() {
   const p = S.pendingHash;
-  if (!p || !S.initialSync || S.stopped) return;
+  if (!p || S.stopped) return;
+  // la chat si apre anche dalla copia locale; per il resto aspettiamo il server
+  const f = p.chat && (p.chat.startsWith('g:') ? S.groups.get(p.chat.slice(2)) : S.friends.get(p.chat));
+  if (!f && !S.initialSync) return;
   S.pendingHash = null;
   if (p.meet) return $('#btn-meet').click();
-  const f = p.chat.startsWith('g:') ? S.groups.get(p.chat.slice(2)) : S.friends.get(p.chat);
   if (f) openChat(f);
 }
 

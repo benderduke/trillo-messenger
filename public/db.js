@@ -40,8 +40,12 @@ export class LocalStore {
     await req(store.put(msg));
     return true;
   }
-  updateMessage(msg) {
-    return req(this.tx('messages', 'readwrite').put(msg));
+  // Solo se c'e' ancora: un aggiornamento in ritardo non deve far ricomparire un messaggio cancellato.
+  async updateMessage(msg) {
+    const store = this.tx('messages', 'readwrite');
+    if (!(await req(store.getKey(msg.id)))) return false;
+    await req(store.put(msg));
+    return true;
   }
   getMessage(id) {
     return req(this.tx('messages').get(id));

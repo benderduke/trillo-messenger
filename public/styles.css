@@ -100,6 +100,7 @@ input, textarea, select { font: inherit; color: inherit; }
 #me-status { font-size: 12px; border: 1px solid #b7d3f1; border-radius: 4px; background: #fff; padding: 1px 2px; }
 .toolbar { display: flex; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #d3e4f6; align-items: center; }
 .search { margin: 8px; padding: 6px 10px; border: 1px solid #b7d3f1; border-radius: 14px; background: #fff; }
+#offline-banner { margin: 0 8px 8px; }
 .contacts { flex: 1; overflow-y: auto; padding: 0 4px 8px; }
 .group-title { font-size: 12px; font-weight: 700; color: var(--blue-5); padding: 8px 8px 4px; user-select: none; cursor: pointer; }
 .group-title::before { content: "▾ "; }

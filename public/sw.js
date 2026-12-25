@@ -1,6 +1,6 @@
 // Service worker di Trillo: rende l'app installabile, la apre anche con rete instabile
 // e mostra le notifiche push (messaggi, trilli, chiamate) quando l'app non e' in primo piano.
-const CACHE = 'trillo-v6';
+const CACHE = 'trillo-v7';
 const BASE = new URL('./', self.registration.scope).pathname; // "/" oppure "/trillo/"
 const SHELL = ['', 'index.html', 'styles.css', 'app.js', 'crypto.js', 'vendor/noble-pq.js', 'db.js', 'peer.js', 'sounds.js', 'wakelock.js', 'whiteboard.js',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'icon-180.png', 'badge-72.png',
@@ -16,27 +16,48 @@ self.addEventListener('activate', (e) => {
 });
 
 // Rete prima, cache come riserva. API e WebSocket non passano mai dalla cache.
+// Un server spento spesso non rifiuta la connessione: la lascia appesa. Dopo NET_TIMEOUT
+// si usa la copia locale, e per DOWN_FOR anche per i file successivi: l'app si apre subito
+// e con file tutti della stessa versione, senza aspettare di nuovo per ognuno.
+const NET_TIMEOUT = 4000;
+const DOWN_FOR = 15000;
+let downUntil = 0;
+
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || !url.pathname.startsWith(BASE)) return;
   if (url.pathname.startsWith(BASE + 'api/') || url.pathname === BASE + 'ws') return;
-  e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        if (res.ok && res.type === 'basic') {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(e.request, copy));
-        }
-        return res;
-      })
-      .catch(async () => {
-        const hit = await caches.match(e.request, { ignoreSearch: true });
-        if (hit) return hit;
-        if (e.request.mode === 'navigate') return caches.match(BASE + (url.pathname.endsWith('meet.html') ? 'meet.html' : 'index.html'));
-        return Response.error();
-      })
-  );
+  e.respondWith(respond(e.request, url));
 });
+
+async function respond(request, url) {
+  const fromCache = async () =>
+    (await caches.match(request, { ignoreSearch: true })) ||
+    (request.mode === 'navigate' ? caches.match(BASE + (url.pathname.endsWith('meet.html') ? 'meet.html' : 'index.html')) : undefined);
+  if (Date.now() < downUntil) {
+    const hit = await fromCache();
+    if (hit) return hit;
+  }
+  const net = fetch(request).catch(() => null);
+  let timer;
+  let res = await Promise.race([net, new Promise((r) => (timer = setTimeout(r, NET_TIMEOUT, null)))]);
+  clearTimeout(timer);
+  // 502-504: nginx risponde ma Trillo e' fermo
+  if (!res || (res.status >= 502 && res.status <= 504)) {
+    const hit = await fromCache();
+    if (hit) {
+      downUntil = Date.now() + DOWN_FOR;
+      return hit;
+    }
+    res = await net; // niente copia locale: meglio aspettare la rete
+    return res || Response.error();
+  }
+  if (res.ok && res.type === 'basic') {
+    const copy = res.clone();
+    caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {});
+  }
+  return res;
+}
 
 // ------------------------------------------------------------------ notifiche push
 const TEXT = {

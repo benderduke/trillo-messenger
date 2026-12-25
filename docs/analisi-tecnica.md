@@ -820,7 +820,9 @@ H -> H : inoltro delle tracce di G agli altri
 ## 11. PWA, background e notifiche push
 
 - **Manifest**: `display: standalone`, `start_url` e `scope` relativi, icone 180/192/512, maskable 192/512, badge 72.
-- **Service worker** (`trillo-v6`): pre-carica la shell (compresi `vendor/noble-pq.js`, riunioni, lavagna, note legali); rete prima, cache come riserva; mai in cache `api/` e `ws`; offline restituisce `index.html` o `meet.html`.
+- **Service worker** (`trillo-v7`): pre-carica la shell (compresi `vendor/noble-pq.js`, riunioni, lavagna, note legali); rete prima, cache come riserva se la rete fallisce, non risponde entro 4 s o nginx dà 502-504 (poi per 15 s si usa direttamente la cache); mai in cache `api/` e `ws`; offline restituisce `index.html` o `meet.html`.
+- **Avvio senza server**: lo `state` ricevuto dal server (profilo, amici con chiavi pubbliche e segreti ML-KEM sigillati, gruppi con le buste) viene copiato in IndexedDB (`kv.snapshot`) e aggiornato a ogni variazione. All'avvio `loadSnapshot()` lo carica prima di elaborare i messaggi del server: amici offline, chiavi ricalcolate sul dispositivo dalla chiave privata non esportabile della sessione. Il primo `state` vero lo sostituisce. Un tentativo di WebSocket si abbandona dopo 10 s; l'attesa tra i tentativi arriva a 30 s. La copia si cancella con “Esci” e con la sessione scaduta.
+- **Coda in uscita**: `kv.outbox` contiene gli id dei messaggi in uscita non ancora consegnati in P2P o confermati (`relay-stored`, `group-stored`); contenuto e stato (`waiting`) stanno nel messaggio. Dopo ogni `state`, `flushOutbox()` rilegge ogni messaggio, lo cifra con le chiavi del momento e lo spedisce in ordine; se il record non c'è più lo salta. Rispedire è innocuo: il destinatario scarta gli id già visti. I file a due escono con `offerWaitingFiles()` all'apertura del P2P.
 - **Push nel service worker**: se una finestra di Trillo è visibile e a fuoco non mostra nulla; altrimenti `setAppBadge()` e `showNotification(nome, testo per tipo)` con `tag` per mittente, `requireInteraction` e vibrazione lunga per le chiamate. Il clic apre o porta avanti l'app sulla chat del mittente. Per i gruppi il `tag` è per gruppo, il titolo è il nome del gruppo letto da IndexedDB (`convNames` del destinatario) e il clic apre la chat del gruppo (`#chat=g:…`).
 - **Iscrizione**: dopo il permesso, `pushManager.subscribe` con la chiave di `api/push-key` (se il server ha cambiato chiave l'iscrizione viene rifatta) e `push-subscribe` sul WebSocket.
 
@@ -940,6 +942,7 @@ Il client è dentro l'eseguibile: modificare i file in `~/trillo/public` non ha 
 | `npm run test:meet` | Host, amico invitato, ospite senza account. |
 | `npm run test:meet-big` | Riunione da 8 persone: inoltro selettivo, lavagna, schermo. |
 | `npm run test:pwa` | App in `/trillo/` dietro un proxy, service worker, push con un finto servizio push, telefono in background, chiamata che sveglia. |
+| `npm run test:offline` | Avvio senza server (connessione rifiutata, server muto, 502): amici, gruppi, cronologia, chiavi; ricollegamento da solo; sessione scaduta. |
 | `npm run test:rust` | Test unitari Rust. |
 | `npm run test:protocol` | Stesse risposte da Node e Rust, passo per passo (`SERVER_CMD="node server.js"` per Node). |
 | `npm run test:migration` | Node → Rust → Node sullo stesso file dati. |
